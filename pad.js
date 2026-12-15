@@ -1,0 +1,787 @@
+'use strict';
+/* Print workbench (v0.3.0). One screen for the A5 Prescription pad, Medical Certificate and Referral.
+   - Tick what to print, type the patient once, tap Save PDF: one A5 PDF of the ticked pages (hand-built vector PDF, standard fonts).
+   - Loaded after app.js and uses its globals (S, saveRec, saveSettings, list, pname, pfull, esc, toast, ACTIONS, SUBMITS ...).
+   - Ported from the Mercado Clinic Pad: same layout, formulary, letterhead, Pre-printed stock mode and print shifts.
+   - Certificate control numbers: year-0015 onward on the main device; other devices set a device code (Backup tab) -> year-B0001. */
+(() => {
+const PTMM = 72 / 25.4, W = 419.5276, H = 595.2756, L = 30, R = W - 30, FS = 8.5;
+const mmx = v => v * PTMM, Yd = v => H - v * PTMM;               // mm -> pt; top-origin mm -> PDF y (up)
+const INK = '#161A2E', GREY = '#666666', LINEC = '#333333', BLACK = '#000000';
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+const slug = s => norm(s).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+const disp = d => d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+const MON = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+function parseDisp(s) {
+  const m = /^(\d{1,2})\s+([A-Za-z]{3,})\.?,?\s+(\d{4})$/.exec(String(s || '').trim()); if (!m) return '';
+  const mi = MON.indexOf(m[2].slice(0, 3).toLowerCase()); if (mi < 0) return '';
+  return `${m[3]}-${String(mi + 1).padStart(2, '0')}-${String(+m[1]).padStart(2, '0')}`;
+}
+const ageY = p => (typeof age === 'function' ? age(p.dob) : '').replace('y', '');
+
+/* ================= starter formulary (brand + dose; from the Clinic Pad) =================
+   brand|strength|form|(unused)|class|qty|pattern|days|timing|directions override|amount|flag
+   Days >= 30 = maintenance drug: the Supply setting (default 3 months) is used. Defaults are suggestions; review before signing. */
+const SEED = `
+BESPRIN|100 mg|tab||Cardiovascular|1|B|30|after meals|||
+CARDIPRES 12.5|12.5 mg|tab||Cardiovascular|1|BD|30|with meals|||
+CARDIPRES 25|25 mg|tab||Cardiovascular|1|BD|30|with meals|||
+CLOVIXA|75 mg|tab||Cardiovascular|1|B|30||||
+ECOSPRIN PLUS|75/75 mg|tab||Cardiovascular|1|B|30||||
+ITORVAZ 20|20 mg|tab||Cardiovascular|1|D|30|at bedtime|||
+ITORVAZ 40|40 mg|tab||Cardiovascular|1|D|30|at bedtime|||
+ITORVAZ 80|80 mg|tab||Cardiovascular|1|D|30|at bedtime|||
+KENZAMIDE 40|40 mg|tab||Cardiovascular|1|B|30||||
+KENZAR 50|50 mg|tab||Cardiovascular|1|B|30||||
+KENZAR 100|100 mg|tab||Cardiovascular|1|B|30||||
+KENZAR PLUS|50/12.5 mg|tab||Cardiovascular|1|B|30||||
+LUSTATIN-10|10 mg|tab||Cardiovascular|1|D|30|at bedtime|||
+LUSTATIN-20|20 mg|tab||Cardiovascular|1|D|30|at bedtime|||
+LUSTATIN-40|40 mg|tab||Cardiovascular|1|D|30|at bedtime|||
+PROVASC 5|5 mg|tab||Cardiovascular|1|B|30||||
+PROVASC 10|10 mg|tab||Cardiovascular|1|B|30||||
+SPIROFAR|25 mg|tab||Cardiovascular|1|B|30||||
+TELDRA 40|40 mg|tab||Cardiovascular|1|B|30||||
+TELDRA 80|80 mg|tab||Cardiovascular|1|B|30||||
+THROMZOL|100 mg|tab||Cardiovascular|1|BD|30|30 minutes before meals|||
+TMZ-MR|35 mg|tab||Cardiovascular|1|BD|30|with meals|||
+VEZTENOR|5/50 mg|tab||Cardiovascular|1|B|30||||
+VIRBEZ 150|150 mg|tab||Cardiovascular|1|B|30||||
+VIRBEZ 300|300 mg|tab||Cardiovascular|1|B|30||||
+ZINOF 200|200 mg|cap||Lipid|1|B|30|with a meal|||
+AMANTIN|10 mg|tab||Neuro|1|B|30||||
+CITIFAR 500|500 mg|tab||Neuro|1|BD|30||||
+K-BARIN|75 mg|cap||Neuro|1|BD|14||||
+KEPREPTOL|500 mg|tab||Neuro|1|BD|30||||
+GLIMESYN 2|2 mg|tab||Diabetes|1|B|30|with breakfast|||
+GLIMESYN 3|3 mg|tab||Diabetes|1|B|30|with breakfast|||
+GLUCLAZZ MR|60 mg|tab||Diabetes|1|B|30|with breakfast|||
+NORMAX ER|500 mg|tab||Diabetes|1|D|30|with dinner|||
+PPAR|30 mg|tab||Diabetes|1|B|30||||
+SUCRANORM|850 mg|tab||Diabetes|1|BD|30|after meals|||
+VIGLIPTIC-50|50 mg|tab||Diabetes|1|BD|30||||
+FENAL||cap||Nutraceutical|1|B|30||||
+KETOCID|600 mg|tab||Nephro|2|BLD|30|with meals|||
+EPIAO|4,000 IU/mL|unit||Nephro|1|WK|28||||
+NEFRAL|800 mg|tab||Nephro|1|BLD|30|with meals|||
+FIXBACT|200 mg|tab||Antibiotic|1|BD|7||||
+OMNIVOX|500 mg|tab||Antibiotic|1|B|7||||
+ZITHROMIN|500 mg|tab||Antibiotic|1|B|3||||
+VIAMOX|625 mg|tab||Antibiotic|1|BD|7|at the start of meals|||
+ANTAXID|40 mg|tab||Gastro|1|B|14|30 minutes before breakfast|||
+PROSEC 20|20 mg|cap||Gastro|1|B|14|30 minutes before breakfast|||
+ICOX|200 mg|cap||Pain|1|B|7|after meals|||
+GOUTER|500 mcg|tab||Pain|1|BD|7|with food|||
+FLEMISTEN|600 mg|sachet||Respiratory|1|B|7|dissolved in water|||
+i-BREATH PLUS|100/20 mcg MDI|puff||Respiratory|2|-|1||every 6 hours as needed for wheezing or shortness of breath|1 inhaler|
+PHILCET|5 mg|tab||Respiratory|1|D|7|at bedtime|||
+PHILCET PLUS|10/5 mg|tab||Respiratory|1|D|14|at bedtime|||
+REZPIRA|25/250 mcg MDI|puff||Respiratory|2|BD|30|rinse the mouth after use||INH:120|
+BIOPRO||sachet||Nutraceutical|1|B|30||||
+CIVAZ|500/10 mg|cap||Nutraceutical|1|B|30||||
+OMEGA GOLD|1200 mg|cap||Nutraceutical|1|B|30|with meals|||
+PRONERV|100 mg/200 mg/200 mcg|cap||Nutraceutical|1|B|30||||
+ULTIMA||cap||Nutraceutical|1|B|30||||
+ZILTRAN-E|200 mg|cap||Nutraceutical|1|BD|30||||
+EPIBLOC|5 mg|tab||Cardiovascular|1|B|30||||
+PIXAB 5|5 mg|tab||Cardiovascular|1|BD|30||||
+PIXAB 2.5|2.5 mg|tab||Cardiovascular|1|BD|30||||
+VAXOPRO|20 mg|tab||Cardiovascular|1|D|30|with dinner|||
+VESOGEN|450/50 mg|tab||Cardiovascular|1|BD|30|with meals|||
+DAPHIX|10 mg|tab||Diabetes|1|B|30||||
+VILANTRA 50|50 mg|tab||Diabetes|1|B|30||||
+VILANTRA 100|100 mg|tab||Diabetes|1|B|30||||
+DOMETAB|10 mg|tab||Gastro|1|BLD|7|15 to 30 minutes before meals|||
+HYSOLUSIN|400 mcg|cap||Nephro|1|D|30|30 minutes after dinner|||
+PROSTAFLOW|0.5/0.4 mg|cap||Nephro|1|D|30|30 minutes after dinner|||
+NUVERT|16 mg|tab||Neuro|1|BLD|14|with meals|||
+BELCETRA|325/37.5 mg|tab||Pain|1|BLD|5|after meals|||CHK
+UXENTA|40 mg|tab||Pain|1|B|30|after breakfast|||
+ASTHLON|500 mcg/2 mL|nebule||Respiratory|1|BD|7||||
+HALERPRO||device||Respiratory|1|-|1||with TOPIUM capsules|1 device|
+PHILCORT-16|16 mg|tab||Respiratory|1|B|5|after breakfast|||
+TOPIUM|18 mcg|incap||Respiratory|1|B|30|using the inhaler device|||
+KALGAE PRIME||cap||Nutraceutical|1|B|30||||
+ALAPRIME||cap||Nutraceutical|1|B|30||||
+IMMUNE-G||cap||Nutraceutical|1|B|30||||
+RENABIO||cap||Nutraceutical|1|B|30||||
+PRODM 400g||scoop||Nutraceutical||BD|30|mixed in water as per label||1 tin|
+PRODM 900g||scoop||Nutraceutical||BD|30|mixed in water as per label||1 tin|
+EN PLUS GOLD 400g||scoop||Nutraceutical||BD|30|mixed in water as per label||1 can|
+EN PLUS GOLD 900g||scoop||Nutraceutical||BD|30|mixed in water as per label||1 can|
+`;
+const GENERIC0 = { "BESPRIN": "Aspirin", "CARDIPRES 12.5": "Carvedilol", "CARDIPRES 25": "Carvedilol", "CLOVIXA": "Clopidogrel", "ECOSPRIN PLUS": "Clopidogrel + Aspirin", "ITORVAZ 20": "Atorvastatin", "ITORVAZ 40": "Atorvastatin", "ITORVAZ 80": "Atorvastatin", "KENZAMIDE 40": "Furosemide", "KENZAR 50": "Losartan potassium", "KENZAR 100": "Losartan potassium", "KENZAR PLUS": "Losartan + Hydrochlorothiazide", "LUSTATIN-10": "Rosuvastatin", "LUSTATIN-20": "Rosuvastatin", "LUSTATIN-40": "Rosuvastatin", "PROVASC 5": "Amlodipine", "PROVASC 10": "Amlodipine", "SPIROFAR": "Spironolactone", "TELDRA 40": "Telmisartan", "TELDRA 80": "Telmisartan", "THROMZOL": "Cilostazol", "TMZ-MR": "Trimetazidine", "VEZTENOR": "Amlodipine + Losartan", "VIRBEZ 150": "Irbesartan", "VIRBEZ 300": "Irbesartan", "ZINOF 200": "Fenofibrate", "AMANTIN": "Escitalopram", "CITIFAR 500": "Citicoline", "K-BARIN": "Pregabalin", "KEPREPTOL": "Levetiracetam", "GLIMESYN 2": "Glimepiride", "GLIMESYN 3": "Glimepiride", "GLUCLAZZ MR": "Gliclazide", "NORMAX ER": "Metformin", "PPAR": "Pioglitazone", "SUCRANORM": "Metformin", "VIGLIPTIC-50": "Vildagliptin", "FENAL": "Multivitamins + Iron", "KETOCID": "Ketoanalogues + Essential amino acids", "NEFRAL": "Sevelamer carbonate", "FIXBACT": "Cefixime", "OMNIVOX": "Levofloxacin", "ZITHROMIN": "Azithromycin", "VIAMOX": "Co-amoxiclav", "ANTAXID": "Pantoprazole", "PROSEC 20": "Omeprazole", "ICOX": "Celecoxib", "GOUTER": "Colchicine", "FLEMISTEN": "Acetylcysteine", "i-BREATH PLUS": "Salbutamol + Ipratropium", "PHILCET": "Levocetirizine", "PHILCET PLUS": "Montelukast + Levocetirizine", "REZPIRA": "Salmeterol + Fluticasone", "BIOPRO": "Probiotics (19 strains)", "CIVAZ": "Ascorbic acid + Zinc", "OMEGA GOLD": "Fish oil (EPA, DHA) + Vitamin E + Vitamin D3", "PRONERV": "Vitamins B1 + B6 + B12", "ULTIMA": "Multivitamins + Minerals with Ginseng", "ZILTRAN-E": "Silymarin + Vitamin E", "EPIBLOC": "Bisoprolol", "PIXAB 5": "Apixaban", "PIXAB 2.5": "Apixaban", "VAXOPRO": "Rivaroxaban", "VESOGEN": "Diosmin + Hesperidin", "DAPHIX": "Dapagliflozin", "VILANTRA 50": "Sitagliptin", "VILANTRA 100": "Sitagliptin", "DOMETAB": "Domperidone", "HYSOLUSIN": "Tamsulosin", "PROSTAFLOW": "Dutasteride + Tamsulosin", "NUVERT": "Betahistine", "BELCETRA": "Paracetamol + Tramadol", "UXENTA": "Febuxostat", "ASTHLON": "Budesonide", "HALERPRO": "Dry powder inhaler device", "PHILCORT-16": "Methylprednisolone", "TOPIUM": "Tiotropium", "KALGAE PRIME": "Calcium + Magnesium + Vitamin K2 + Vitamin D3", "ALAPRIME": "Alpha lipoic acid + GLA + Vitamin E + Selenium + B vitamins", "IMMUNE-G": "Colostrum", "RENABIO": "Probiotic blend", "PRODM 400g": "Nutritional powder for diabetes", "EPIAO": "Epoetin alfa", "PRODM 900g": "Nutritional powder for diabetes", "EN PLUS GOLD 400g": "Adult nutritional powder", "EN PLUS GOLD 900g": "Adult nutritional powder" };
+const GENERIC = {}; Object.keys(GENERIC0).forEach(k => { GENERIC[slug(k)] = GENERIC0[k]; });
+const POP = { 'provasc-5': 5, 'kenzar-50': 5, sucranorm: 4, 'itorvaz-20': 4, besprin: 4, 'lustatin-10': 3, clovixa: 3, 'gluclazz-mr': 3, 'prosec-20': 3, antaxid: 3, philcet: 3, viamox: 3, 'normax-er': 3, 'teldra-40': 3, 'kenzamide-40': 3, spirofar: 2, icox: 2, fixbact: 2, omnivox: 2, zithromin: 2, pronerv: 2, civaz: 2, 'vigliptic-50': 2, 'cardipres-12-5': 2, 'glimesyn-2': 2, 'provasc-10': 3, 'kenzar-100': 2, 'itorvaz-40': 3 };
+const FLAGS = { S2: 'DDB-regulated: needs an S2 licence and the official DDB prescription form. This pad is not valid for it.', CHK: 'Verify the current DDB and FDA classification before prescribing.' };
+
+function parseLines(txt) {
+  const items = [], seen = {};
+  String(txt).split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#')).forEach(l => {
+    const f = l.split('|').map(x => x.trim()), gen = f[0]; if (!gen) return;
+    const strengths = (f[1] || '').split(';').map(x => x.trim()).map(x => { const p = x.split('@'); return p[1] ? { s: p[0].trim(), meals: p[1].trim().toUpperCase() } : { s: p[0].trim() }; });
+    let id = slug(gen); if (seen[id]) { let n = 2; while (seen[id + '-' + n]) n++; id = id + '-' + n; } seen[id] = 1;
+    items.push({ id, gen, strengths, form: f[2] || 'tab', cls: f[4] || '', qty: f[5] === '' || f[5] == null ? null : Number(f[5]), meals: (f[6] || 'B').toUpperCase(),
+      days: f[7] === '' || f[7] == null ? 30 : Number(f[7]), timing: f[8] || '', freq: f[9] || '', amt: f[10] || '', flag: f[11] || '', pop: POP[slug(gen)] || 1, gname: GENERIC[slug(gen)] || f[3] || '' });
+  });
+  return items;
+}
+const sdisp = (it, st) => { const x = st.s || '', m = /(\d+(?:\.\d+)?)\s*$/.exec(it.gen), n = /^(\d+(?:\.\d+)?)\s*(.*)$/.exec(x); return m && n && m[1] === n[1] ? n[2] : x; };
+const isMaint = it => it.days >= 30 && (!it.amt || /^INH:/.test(it.amt));
+const effDays = it => isMaint(it) ? (Number(S.settings.supply) || 90) : it.days;
+const usual = () => S.settings.rxUsual || {};
+
+let idx = [], idxKey = null, byId = {};
+function formulary() {
+  const add = S.settings.formAdd || '';
+  if (idxKey === add) return idx;
+  idxKey = add;
+  const items = parseLines(SEED), extra = parseLines(add);
+  extra.forEach(x => { const k = items.findIndex(y => y.id === x.id); if (k >= 0) items[k] = x; else items.push(x); });
+  byId = {}; items.forEach(it => { byId[it.id] = it; });
+  idx = [];
+  items.forEach(it => it.strengths.forEach((st, si) => {
+    const hay = norm(`${it.gen} ${st.s} ${it.gname} ${it.cls}`);
+    idx.push({ it, si, st, hay, words: hay.split(/[^a-z0-9.\/+-]+/).filter(Boolean), gw: norm(it.gen).split(/[^a-z0-9.]+/).filter(Boolean) });
+  }));
+  return idx;
+}
+const MEAL_WORDS = { od: 'B', qd: 'B', daily: 'B', am: 'B', bid: 'BD', bd: 'BD', tid: 'BLD', tds: 'BLD', hs: 'D', qhs: 'D', bedtime: 'D', lunch: 'L', q6: 'Q6', q6h: 'Q6', q8: 'Q8', q8h: 'Q8', q12: 'Q12', q12h: 'Q12', prn: '-', weekly: 'WK', wk: 'WK' };
+function parseQuery(q) {
+  const mods = {}, toks = [];
+  norm(q).split(/[\s,;]+/).filter(Boolean).forEach(t => {
+    let m;
+    if (MEAL_WORDS[t]) mods.meals = MEAL_WORDS[t];
+    else if ((m = /^(\d+)d$/.exec(t))) mods.days = +m[1];
+    else if ((m = /^(\d+)w$/.exec(t))) mods.days = +m[1] * 7;
+    else if ((m = /^(\d+)mo$/.exec(t))) mods.days = +m[1] * 30;
+    else toks.push(t);
+  });
+  return { toks, mods };
+}
+function search(toks, limit = 8) {
+  const out = [];
+  formulary().forEach(e => {
+    let sc = 0;
+    for (const t of toks) {
+      if (e.gw.some(w => w.startsWith(t))) sc += 14;
+      else if (e.words.some(w => w.startsWith(t))) sc += 9;
+      else if (t.length >= 3 && e.hay.includes(t)) sc += 4;
+      else { sc = -1; break; }
+    }
+    if (sc < 0) return;
+    const u = usual()[e.it.id];
+    out.push({ e, sc: sc + e.it.pop * 2 + (u ? Math.min(6, u.n || 0) * 1.5 : 0) });
+  });
+  return out.sort((a, b) => b.sc - a.sc).slice(0, limit);
+}
+
+/* ================= text metrics, wrap ================= */
+const cv = document.createElement('canvas').getContext('2d');
+const FAM = { sans: 'Helvetica,Arial,"Liberation Sans",sans-serif', serif: '"Times New Roman",Times,"Liberation Serif",serif' };
+const tw = (s, f, z) => { cv.font = (f === 'b' || f === 'tb' ? 'bold ' : f === 'i' ? 'italic ' : '') + '100px ' + (f === 'tb' ? FAM.serif : FAM.sans); return cv.measureText(String(s)).width / 100 * z; };
+const fitZ = (s, w, z, f = 'r', min = 4.5) => { const x = tw(s, f, z); return x <= w || x === 0 ? z : Math.max(min, z * w / x); };
+function wrapTxt(s, f, z, w) {
+  const out = []; let cur = '';
+  String(s).split(/\s+/).filter(Boolean).forEach(word => { const t = cur ? cur + ' ' + word : word; if (!cur || tw(t, f, z) <= w) cur = t; else { out.push(cur); cur = word; } });
+  if (cur) out.push(cur); return out;
+}
+
+/* ================= letterhead (settings) ================= */
+const LH0 = { d1: 'Conrado M. Mercado, M.D., FPCP', d1s: 'Diplomate in Internal Medicine', d2: 'Rouselle Quiambao-Mercado, M.D., FPPS', d2s: 'Diplomate in Pediatrics',
+  left: 'Lingap General Hospital\nOPD Department\nMon & Fri 9:00 AM – 12:00 PM; Wed 12–2 PM\n0964-909-5503\nVL Makabali Room 131\nWednesday 8:00 AM – 10:00 AM\n0922-632-8482',
+  right: 'Hospital Affiliations\nLingap General Hospital\nGreen City Medical Center\nVL Makabali Hospital\nMother Teresa of Calcutta Hospital\nMt. Carmel Medical Center\nJose B. Lingad Memorial General Hospital',
+  sig: 'Conrado M. Mercado, M.D., FPCP', lic: '0089793', ptr: '0265960', lic2: '' };
+const LH = () => ({ ...LH0, ...(S.settings.lh || {}) });
+const lines = s => String(s || '').split('\n').map(x => x.trim()).filter(Boolean);
+const signers = () => { const lh = LH(); return [
+  { sigName: String(lh.sig || lh.d1 || '').toUpperCase(), sigSpec: 'Internal Medicine', sigPrc: 'PRC Lic. No. ' + (lh.lic || '') },
+  { sigName: String(lh.d2 || '').toUpperCase(), sigSpec: 'Pediatrics', sigPrc: 'PRC Lic. No.: ' + (lh.lic2 || '____________________') }]; };
+
+/* ================= page layouts =================
+   Each returns { T: text ops, Ln: line ops, B: checkboxes, F: typed fields } in PDF points, y measured upward.
+   Ops with lh:1 are "stock" items (letterhead / printed pad): skipped in Pre-printed stock mode. */
+const G = { top: 78, hh: 6, rh: 10.2, cx: [10, 78, 92, 106, 120, 138] }, NROWS = 10;
+const rowTop = i => G.top + G.hh + G.rh * i;
+
+function rxLayout() {
+  const T = [], Ln = [], F = [], lh = LH();
+  const t = (x, y, s, f, z, a, maxW) => { if (s === '' || s == null) return; z = maxW ? fitZ(s, mmx(maxW), z, f, 5) : z; T.push({ x: mmx(x), y: Yd(y), s, f, z, c: BLACK, a: a || 'l', lh: 1 }); };
+  const l = (x1, y1, x2, y2, w) => Ln.push({ x1: mmx(x1), y1: Yd(y1), x2: mmx(x2), y2: Yd(y2), w: w * PTMM, c: '#111111', lh: 1 });
+  t(74, 14, lh.d1, 'tb', 12.5, 'm', 128); t(74, 18.3, lh.d1s, 'b', 6.5, 'm', 128);
+  if (lh.d2) { t(74, 26.6, lh.d2, 'tb', 12.5, 'm', 128); t(74, 30.9, lh.d2s, 'b', 6.5, 'm', 128); }
+  lines(lh.left).slice(0, 8).forEach((s, i) => t(10, 38 + i * 2.9, s, 'b', 6.3, 'l', 66));
+  lines(lh.right).slice(0, 8).forEach((s, i) => t(80, 38 + i * 2.9, s, 'b', 6.3, 'l', 58));
+  t(10, 64, 'Name', 'b', 7); l(24, 64.8, 100, 64.8, .2); t(106, 64, 'Date', 'b', 7); l(115, 64.8, 138, 64.8, .2);
+  t(10, 72.6, 'Address', 'b', 7); l(24, 73.4, 100, 73.4, .2); t(106, 72.6, 'Age', 'b', 7); l(114, 73.4, 124, 73.4, .2); t(126.5, 72.6, 'Sex', 'b', 7); l(133.5, 73.4, 138, 73.4, .2);
+  const x0 = G.cx[0], x1 = G.cx[5], yb = rowTop(NROWS);
+  l(x0, G.top, x1, G.top, .35); l(x0, yb, x1, yb, .35); l(x0, G.top, x0, yb, .35); l(x1, G.top, x1, yb, .35); l(x0, G.top + G.hh, x1, G.top + G.hh, .3);
+  for (let i = 0; i < NROWS - 1; i++) l(x0, rowTop(i) + G.rh, x1, rowTop(i) + G.rh, .2);
+  for (let c = 1; c <= 4; c++) l(G.cx[c], G.top, G.cx[c], yb, .25);
+  ['Medications', 'Breakfast', 'Lunch', 'Dinner', 'Amount'].forEach((h, c) => t((G.cx[c] + G.cx[c + 1]) / 2, G.top + 4.1, h, 'b', 6.5, 'm'));
+  for (let i = 0; i < NROWS; i++) t(10.6, rowTop(i) + 4.4, (i + 1) + '.', 'b', 7.2);
+  t(10, 191.6, 'Follow-up on:', 'b', 7); l(31, 192.4, 80, 192.4, .2); l(88, 192.4, 138, 192.4, .25);
+  t(113, 196.5, lh.sig, 'b', 7, 'm', 56); t(113, 200.6, 'Lic. No. ' + lh.lic, 'b', 7, 'm', 56); t(113, 204.7, 'PTR No. ' + lh.ptr, 'b', 7, 'm', 56);
+  const f = (id, x, w, yb2, z, o = {}) => F.push({ id, x: mmx(x), y: Yd(yb2), w: mmx(w), z, ...o });
+  f('name', 24.5, 75, 63.6, 9); f('date', 115.5, 22.5, 63.6, 9); f('address', 24.5, 75, 72.2, 9);
+  f('age', 114.5, 9.5, 72.2, 9, { c: 1 }); f('sex', 133.8, 4.2, 72.2, 9, { c: 1 }); f('follow', 31.5, 48.5, 191.6, 9);
+  for (let i = 0; i < NROWS; i++) {
+    const tp = rowTop(i);
+    f('r' + i + 'n', 15.8, 61.6, tp + 4.0, 8.5, { b: 1 });
+    f('r' + i + 's', 15.8, 61.6, tp + 6.9, 6.3, { area: 1, lead: 2.4 * PTMM });
+    ['B', 'L', 'D'].forEach((k, j) => f('r' + i + k, G.cx[j + 1] + .4, G.cx[j + 2] - G.cx[j + 1] - .8, tp + 6.3, 9, { b: 1, c: 1 }));
+    f('r' + i + 'a', G.cx[4] + .4, G.cx[5] - G.cx[4] - .8, tp + 6.3, 9, { b: 1, c: 1 });
+  }
+  return { key: 'rx', T, Ln, B: [], F };
+}
+
+/* ---- certificate / referral (ported from the Clinic Pad; coordinates already in PDF points) ---- */
+function ctx(prefix) {
+  const T = [], Ln = [], B = [], F = []; let bn = 0;
+  const text = (x, y, s, f, z, color, anchor, dyn) => T.push({ x, y, s, f, z, c: color, a: anchor === 'middle' ? 'm' : 'l', dyn });
+  const line = (x1, y1, x2, y2, w, color) => Ln.push({ x1, y1, x2, y2, w, c: color });
+  function row(y, items, x = L, end = R) {
+    for (const it of items) {
+      const k = it[0], v = it[1];
+      if (k === 't') { text(x, y, v, 'r', FS, BLACK); x += tw(v, 'r', FS) + 3; }
+      else if (k === 'b') { x += 2; B.push({ id: it[2] || prefix + (++bn), x, y: y - 1.5, s: 7.5, label: v }); text(x + 11, y, v, 'r', FS, BLACK); x += 11 + tw(v, 'r', FS) + 9; }
+      else { const w = v == null ? end - x : v; line(x, y - 2.5, x + w, y - 2.5, .6, LINEC); F.push({ id: it[2], x, y, w, z: FS }); x += w + 4; }
+    }
+    return x;
+  }
+  return { T, Ln, B, F, text, line, row };
+}
+function letterhead(c, title) {
+  const { text, line } = c, lh = LH(), t0 = c.T.length, l0 = c.Ln.length;
+  text(W / 2, 574, lh.d1 || '', 'b', 13.5, INK, 'middle'); text(W / 2, 563, lh.d1s || '', 'b', 7.5, INK, 'middle');
+  if (lh.d2) { text(W / 2, 546, lh.d2, 'b', 13.5, INK, 'middle'); text(W / 2, 535, lh.d2s || '', 'b', 7.5, INK, 'middle'); }
+  const left = String(lh.left || '').split('\n'), right = String(lh.right || '').split('\n');
+  const rx = R - Math.max(0, ...right.map(s => tw(s, 'b', 6.8)));
+  for (let i = 0; i < Math.max(left.length, right.length); i++) { const yy = 516 - i * 9; text(L, yy, left[i] || '', 'b', 6.8, INK); text(rx, yy, right[i] || '', 'b', 6.8, INK); }
+  line(L, 449, R, 449, 1.2, INK); line(L, 446.3, R, 446.3, .4, INK);
+  for (let i = t0; i < c.T.length; i++) c.T[i].lh = 1;
+  for (let i = l0; i < c.Ln.length; i++) c.Ln[i].lh = 1;
+  text(W / 2, 428, title, 'b', 12.5, INK, 'middle');
+}
+function sigBlock(c, sy) {
+  const { text, line } = c, bx = R - 215;
+  line(bx, sy + 18, R, sy + 18, .7, BLACK);
+  text((bx + R) / 2, sy + 7, '', 'b', 8, BLACK, 'middle', 'sigName'); text((bx + R) / 2, sy - 3, '', 'r', 7.5, BLACK, 'middle', 'sigSpec'); text((bx + R) / 2, sy - 13, '', 'r', 7.5, BLACK, 'middle', 'sigPrc');
+}
+function footer(c) {
+  const { text, line } = c; line(L, 46, R, 46, .4, '#BBBBBB');
+  text(W / 2, 37, 'CONFIDENTIAL — contains personal and sensitive personal information (RA 10173, Data Privacy Act of 2012).', 'i', 6, GREY, 'middle');
+  text(W / 2, 29, 'Release only to the patient or his/her authorized representative.', 'i', 6, GREY, 'middle');
+}
+function certLayout() {
+  const c = ctx('c'), { text, row } = c; letterhead(c, 'M E D I C A L   C E R T I F I C A T E'); let y = 410;
+  row(y, [['t', 'Control No.:'], ['u', 72, 'control_no']]); row(y, [['t', 'Date:'], ['u', 94, 'date']], R - 126);
+  y -= 19; text(L, y, 'TO WHOM IT MAY CONCERN:', 'b', FS, BLACK);
+  y -= 17; row(y, [['t', 'This is to certify that'], ['u', null, 'name']]);
+  y -= 17; row(y, [['u', 30, 'age'], ['t', 'years old,'], ['b', 'Male', 'male'], ['b', 'Female', 'female'], ['t', 'Civil status:'], ['b', 'Single'], ['b', 'Married']]);
+  y -= 14; row(y, [['b', 'Widowed'], ['b', 'Separated']], L + 134);
+  y -= 14; row(y, [['t', 'residing at'], ['u', null, 'address']]);
+  y -= 14; row(y, [['t', 'was'], ['b', 'seen'], ['b', 'examined'], ['b', 'treated'], ['b', 'confined'], ['t', 'at'], ['u', null, 'place']]);
+  y -= 14; row(y, [['t', 'on'], ['u', 85, 'date_seen'], ['t', '(date)  until'], ['u', 85, 'date_until'], ['t', '(if confined)']]);
+  y -= 18; text(L, y, 'Diagnosis / Clinical impression:', 'b', FS, BLACK);
+  y -= 14; row(y, [['u', null, 'diagnosis_1']]); y -= 14; row(y, [['u', null, 'diagnosis_2']]);
+  y -= 18; text(L, y, 'Recommendation (check applicable):', 'b', FS, BLACK);
+  y -= 15; row(y, [['b', 'Rest / medical leave for'], ['u', 24, 'leave_days'], ['t', 'day(s), from'], ['u', 52, 'leave_from'], ['t', 'to'], ['u', 52, 'leave_to']], L + 4);
+  y -= 14; row(y, [['b', 'Fit to resume'], ['b', 'work'], ['b', 'school'], ['t', 'on'], ['u', 70, 'resume_date']], L + 4);
+  y -= 14; row(y, [['t', 'Restrictions (if any):'], ['u', null, 'restrictions']], L + 15);
+  y -= 14; row(y, [['b', 'Found physically fit for'], ['u', null, 'fit_for']], L + 4);
+  y -= 14; row(y, [['b', 'Follow-up on'], ['u', 80, 'followup_date'], ['t', 'or earlier if symptoms persist or worsen.']], L + 4);
+  y -= 14; row(y, [['b', 'Others:'], ['u', null, 'others']], L + 4);
+  y -= 18; row(y, [['t', 'Issued upon request of the patient / representative for:']]);
+  y -= 14; row(y, [['b', 'employment'], ['b', 'school'], ['b', 'sick leave'], ['b', 'insurance / HMO']], L + 4);
+  y -= 14; row(y, [['b', 'travel'], ['b', 'others:'], ['u', null, 'purpose_others']], L + 4);
+  y -= 14; text(L, y, "Issued for the purpose stated above only. Not valid for medico-legal purposes. Not valid without the physician's original signature.", 'i', 6.5, GREY);
+  sigBlock(c, y - 26); footer(c); return { key: 'cert', T: c.T, Ln: c.Ln, B: c.B, F: c.F };
+}
+function refLayout() {
+  const c = ctx('r'), { text, row } = c; letterhead(c, 'R E F E R R A L   F O R M'); let y = 404;
+  row(y, [['t', 'Date:'], ['u', 88, 'date']]); row(y, [['t', 'Priority:'], ['b', 'Routine'], ['b', 'Urgent'], ['b', 'Emergency']], 165);
+  y -= 26; row(y, [['t', 'To: Dr.'], ['u', null, 'to_dr']]);
+  y -= 24; row(y, [['t', 'Specialty / Service:'], ['u', 100, 'specialty'], ['t', 'Hospital / Clinic:'], ['u', null, 'facility']]);
+  y -= 32; row(y, [['t', 'Patient:'], ['u', null, 'name']]);
+  y -= 24; row(y, [['t', 'Age:'], ['u', 28, 'age'], ['b', 'Male', 'male'], ['b', 'Female', 'female'], ['t', 'Contact no.:'], ['u', null, 'contact']]);
+  y -= 24; row(y, [['t', 'Address:'], ['u', null, 'address']]);
+  y -= 32; row(y, [['t', 'Working diagnosis:'], ['u', null, 'diagnosis_1']]); y -= 24; row(y, [['u', null, 'diagnosis_2']]);
+  y -= 32; row(y, [['t', 'Request:'], ['b', 'Evaluation & recommendations'], ['b', 'Co-management']]);
+  y -= 22; row(y, [['b', 'Transfer of care'], ['b', 'Procedure / clearance'], ['b', 'Others:'], ['u', null, 'request_others']], L + 38);
+  y -= 32; text(L, y, 'Kindly evaluate and manage. Thank you for your kind attention.', 'r', FS, BLACK);
+  sigBlock(c, y - 32); footer(c); return { key: 'ref', T: c.T, Ln: c.Ln, B: c.B, F: c.F };
+}
+const LAYOUT = { rx: rxLayout, cert: certLayout, ref: refLayout };
+const LABEL = { rx: 'Prescription', cert: 'Medical Certificate', ref: 'Referral' };
+
+/* ================= state (memory only; patient details are never kept outside the saved records) ================= */
+const st = { v: {}, k: {}, rows: Array.from({ length: NROWS }, () => ({ m: null })), signer: 0, pid: '', sel: 0, rxId: '', certId: '', refId: '', auto: '', issued: '', mounted: false, sheets: {}, dev: null };
+let pick = { rx: true, cert: false, ref: false };
+try { Object.assign(pick, JSON.parse(localStorage.getItem('emr:pick') || '{}')); } catch { }
+try { st.signer = localStorage.getItem('emr:signer') === '1' ? 1 : 0; } catch { }
+const reserved = new Set();
+const picked = () => ['rx', 'cert', 'ref'].filter(k => pick[k]);
+
+/* ---- control numbers ---- */
+const CTL = /^(\d{4})-([A-Z]?)(\d{4,})$/;
+const devCode = () => (st.dev || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 1);
+function nextControl() {
+  const y = new Date().getFullYear(), code = devCode();
+  let m = (y === 2026 && !code) ? 14 : 0;            // 2026-0001..0014 were issued in the earlier Clinic Forms tool
+  const see = c => { const x = CTL.exec(c || ''); if (x && +x[1] === y && x[2] === code) m = Math.max(m, +x[3]); };
+  for (const r of S.rec.values()) if (r.type === 'cert') see(r.ctl);     // includes deleted records: numbers are never reused
+  reserved.forEach(see);
+  return `${y}-${code}${String(m + 1).padStart(4, '0')}`;
+}
+function refreshControl() { st.auto = nextControl(); st.issued = ''; setValue('control_no', st.auto); }
+function claimControl() {
+  const cur = st.v.control_no || ''; if (!cur || cur !== st.auto) return null;
+  const n = nextControl(); reserved.add(n); setValue('control_no', n); st.auto = ''; st.issued = n; return n;
+}
+function releaseControl(n) { if (!n) return; reserved.delete(n); if (st.issued === n) refreshControl(); }
+
+/* ================= values <-> DOM ================= */
+const holders = {};      // id -> [{ el, f }]
+const cbs = {};          // id -> [<g>]
+function setValue(id, v, src) {
+  st.v[id] = v;
+  for (const { el, f } of holders[id] || []) {
+    if (el !== src && el.value !== v) el.value = v;
+    if (!f.area) el.style.fontSize = fitZ(v, f.w, f.z, f.b ? 'b' : 'r').toFixed(2) + 'px';
+  }
+  if (id === 'sex') { const s = String(v || '').trim().toUpperCase()[0]; setCheck('male', s === 'M', true); setCheck('female', s === 'F', true); }
+  if (/^r\d+[nsBLDa]$/.test(id)) alerts();
+}
+function setCheck(id, on, quiet) {
+  st.k[id] = on;
+  if (!quiet && on && id === 'male') setCheck('female', false, true);
+  if (!quiet && on && id === 'female') setCheck('male', false, true);
+  if (!quiet && (id === 'male' || id === 'female')) { const s = st.k.male ? 'M' : st.k.female ? 'F' : ''; st.v.sex = s; (holders.sex || []).forEach(({ el }) => { el.value = s; }); }
+  for (const g of cbs[id] || []) { g.querySelector('.tick').style.display = on ? '' : 'none'; g.setAttribute('aria-checked', on); }
+}
+
+/* ================= sheet rendering (SVG paper + typed fields) ================= */
+const escx = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function renderSheet(kind) {
+  const host = document.getElementById('sh-' + kind); if (!host) return;
+  const lay = LAYOUT[kind](), SG = signers()[st.signer] || signers()[0];
+  for (const id in holders) holders[id] = holders[id].filter(h => !host.contains(h.el));   // drop the old fields before clearing
+  for (const id in cbs) cbs[id] = cbs[id].filter(g => !host.contains(g));
+  host.innerHTML = '';
+  const holder = document.createElement('div'), sheet = document.createElement('div');
+  holder.className = 'shold'; sheet.className = 'cfsheet';
+  let svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`;
+  for (const l of lay.Ln) svg += `<line x1="${l.x1}" y1="${H - l.y1}" x2="${l.x2}" y2="${H - l.y2}" stroke="${l.c}" stroke-width="${l.w}"/>`;
+  for (const t of lay.T) {
+    const s = t.dyn ? SG[t.dyn] : t.s, fam = t.f === 'tb' ? FAM.serif : FAM.sans;
+    svg += `<text x="${t.x}" y="${H - t.y}" font-size="${t.z}" fill="${t.c}" text-anchor="${t.a === 'm' ? 'middle' : 'start'}" font-family='${fam}'${t.f === 'b' || t.f === 'tb' ? ' font-weight="bold"' : ''}${t.f === 'i' ? ' font-style="italic"' : ''} xml:space="preserve">${escx(s)}</text>`;
+  }
+  for (const b of lay.B) {
+    const top = H - b.y - b.s;
+    svg += `<g class="cb" data-id="${b.id}" role="checkbox" aria-checked="false" aria-label="${escx(b.label)}"><rect x="${b.x - 3}" y="${top - 3}" width="${b.s + 6}" height="${b.s + 6}" fill="transparent"/><rect x="${b.x}" y="${top}" width="${b.s}" height="${b.s}" fill="#fff" stroke="#000" stroke-width=".7"/><polyline class="tick" points="${b.x + 1.4},${top + b.s - 3.6} ${b.x + 3},${top + b.s - 1.8} ${b.x + 6.2},${top + b.s - 6}" fill="none" stroke="#000" stroke-width="1" style="display:none"/></g>`;
+  }
+  sheet.innerHTML = svg + '</svg>';
+  const order = [];
+  for (const f of lay.F) {
+    const area = !!f.area, el = document.createElement(area ? 'textarea' : 'input');
+    if (!area) { el.type = 'text'; el.maxLength = 200; } else { el.rows = 2; el.maxLength = 160; }
+    el.autocomplete = 'off'; el.spellcheck = false; el.dataset.id = f.id; el.setAttribute('aria-label', fieldLabel(f.id));
+    const h = area ? f.lead * 2.2 : f.z * 1.5, top = area ? H - f.y - f.z * 0.95 : H - f.y - f.z * 1.1;
+    el.style.cssText = `left:${f.x}px;top:${top}px;width:${f.w}px;height:${h}px;font-size:${f.z}px;line-height:${area ? f.lead + 'px' : h + 'px'};${f.b ? 'font-weight:700;' : ''}${f.c ? 'text-align:center;' : ''}`;
+    el.addEventListener('input', () => { setValue(f.id, el.value, el); if (/^r\d+[nsBLDa]$/.test(f.id)) onRowEdit(f.id, el); });
+    el.addEventListener('focus', () => { const m = /^r(\d+)/.exec(f.id); if (m) selectRow(+m[1]); });
+    if (/^r\d+n$/.test(f.id)) {
+      const i = +/^r(\d+)/.exec(f.id)[1];
+      el.addEventListener('focus', () => { if (!st.rows[i].name) openSuggest(i, el); });
+      el.addEventListener('input', () => openSuggest(i, el));
+      el.addEventListener('keydown', e => ddKey(e, i));
+      el.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== el) closeDD(); }, 160));
+    } else if (!area) {
+      el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); const k = order.indexOf(el); (order[k + 1] || el).focus(); } });
+    }
+    sheet.appendChild(el); if (!area) order.push(el);
+    (holders[f.id] = holders[f.id] || []).push({ el, f });
+  }
+  sheet.querySelectorAll('.cb').forEach(g => { g.addEventListener('click', () => setCheck(g.dataset.id, !st.k[g.dataset.id])); (cbs[g.dataset.id] = cbs[g.dataset.id] || []).push(g); });
+  holder.appendChild(sheet); host.appendChild(holder); host._holder = holder; host._sheet = sheet;
+  lay.F.forEach(f => { const v = st.v[f.id]; if (v) setValue(f.id, v); });
+  lay.B.forEach(b => setCheck(b.id, !!st.k[b.id], true));
+  scaleSheets();
+}
+const fieldLabel = id => { const m = /^r(\d+)([nsBLDa])$/.exec(id); if (m) return { n: 'Medication', s: 'Generic name', B: 'Breakfast', L: 'Lunch', D: 'Dinner', a: 'Amount' }[m[2]] + ' ' + (+m[1] + 1); return id.replace(/_/g, ' '); };
+function scaleSheets() {
+  $$('.shwrap').forEach(w => {
+    const host = w.querySelector('[id^=sh-]'); if (!host || !host._sheet) return;
+    const av = w.clientWidth || W, s = Math.min(av / W, 1.6);
+    host._sheet.style.transform = `scale(${s})`; host._holder.style.width = (W * s) + 'px'; host._holder.style.height = (H * s) + 'px';
+  });
+}
+addEventListener('resize', () => scaleSheets());
+
+/* ================= Rx rows ================= */
+const MEAL_OPTS = [['B', 'Breakfast'], ['L', 'Lunch'], ['D', 'Dinner'], ['BD', 'Breakfast + dinner'], ['BL', 'Breakfast + lunch'], ['LD', 'Lunch + dinner'], ['BLD', 'All three meals'], ['Q6', 'Every 6 hours'], ['Q8', 'Every 8 hours'], ['Q12', 'Every 12 hours'], ['-', 'As needed'], ['WK', 'Once a week']];
+const MEAL_TXT = { B: 'once daily (breakfast)', L: 'once daily (lunch)', D: 'once daily (dinner)', BD: 'twice daily', BL: 'breakfast and lunch', LD: 'lunch and dinner', BLD: 'three times daily', Q6: 'every 6 hours', Q8: 'every 8 hours', Q12: 'every 12 hours', '-': 'as needed', WK: 'once weekly' };
+const cellsFor = m => /^[BLD]+$/.test(m) ? m.split('') : [];
+const dpd = m => /^[BLD]+$/.test(m) ? m.length : m === 'Q6' ? 4 : m === 'Q8' ? 3 : m === 'Q12' ? 2 : m === 'WK' ? 1 / 7 : 0;
+const fmtQty = q => { if (q == null || q === '') return ''; const w = Math.floor(q), f = q - w; const fr = Math.abs(f - .5) < 1e-6 ? '½' : Math.abs(f - .25) < 1e-6 ? '¼' : ''; return fr ? (w ? w : '') + fr : String(q); };
+function genRow(i) {
+  const r = st.rows[i], m = r.m; if (!m) return;
+  const it = byId[m.id]; if (!it) return;
+  const s = it.strengths[m.si] || it.strengths[0], cells = cellsFor(m.meals), q = fmtQty(m.qty);
+  st.rows[i].gen = (it.gen + ' ' + sdisp(it, s)).trim();
+  setValue('r' + i + 'n', st.rows[i].gen);
+  ['B', 'L', 'D'].forEach(k => setValue('r' + i + k, cells.includes(k) ? q : ''));
+  const d = dpd(m.meals); let amt = '';
+  if (/^INH:/.test(it.amt)) { const n = Math.max(1, Math.ceil((m.qty || 1) * d * m.days / (+it.amt.slice(4) || 120) - 1e-9)); amt = n + (n > 1 ? ' inhalers' : ' inhaler'); }
+  else if (it.amt) amt = it.amt;
+  else if (d && m.qty) amt = '#' + (m.meals === 'WK' ? Math.ceil(m.days / 7) * m.qty : Math.ceil(m.qty * d * m.days - 1e-9));
+  setValue('r' + i + 'a', amt);
+  const how = it.freq || (cells.length ? '' : MEAL_TXT[m.meals] || '');
+  setValue('r' + i + 's', [[it.gname, s.s].filter(Boolean).join(' '), how, m.timing].filter(Boolean).join(' · '));
+  st.rows[i].name = st.v['r' + i + 'n'];
+  if (st.sel === i) syncTools();
+}
+function fillRow(i, e, mods = {}) {
+  const it = e.it, u = usual()[it.id] || {}, s = e.st;
+  const meals = mods.meals || s.meals || u.meals || it.meals;
+  const days = mods.days != null ? mods.days : (u.days && !isMaint(it) ? u.days : effDays(it));
+  const qty = it.qty == null ? null : (u.qty != null ? u.qty : it.qty);
+  st.rows[i].m = { id: it.id, si: e.si, meals, qty, days, timing: it.timing };
+  genRow(i); selectRow(i);
+  const el = (holders['r' + i + 'n'] || [])[0]?.el; if (el) el.value = st.v['r' + i + 'n'];
+}
+function onRowEdit(id, el) {
+  const i = +/^r(\d+)/.exec(id)[1]; st.rows[i].name = st.v['r' + i + 'n'] || '';
+  // retyping the name of a formulary line turns it into a free-text line, so tool changes cannot overwrite it with the old drug
+  if (id === 'r' + i + 'n' && st.rows[i].m && st.v[id] !== st.rows[i].gen) {
+    const first = x => norm(x).split(/[^a-z0-9]+/).filter(Boolean)[0] || '', other = first(st.v[id]) !== first(st.rows[i].gen);
+    st.rows[i].m = null;
+    if (other) ['s', 'B', 'L', 'D', 'a'].forEach(k => setValue('r' + i + k, ''));   // a different drug: do not leave the old drug's generic name and dose behind
+    if (st.sel === i) syncTools();
+  }
+}
+function clearRow(i) { st.rows[i] = { m: null }; ['n', 's', 'B', 'L', 'D', 'a'].forEach(k => setValue('r' + i + k, '')); syncTools(); alerts(); }
+function firstEmpty() { const i = st.rows.findIndex((r, k) => !(st.v['r' + k + 'n'] || '').trim()); return i < 0 ? st.sel : i; }
+function selectRow(i) { st.sel = i; syncTools(); }
+function syncTools() {
+  const box = document.getElementById('pw-tools'); if (!box) return;
+  const i = st.sel, m = st.rows[i]?.m, it = m && byId[m.id];
+  box.querySelector('#pw-linelabel').textContent = `Line ${i + 1}` + (st.v['r' + i + 'n'] ? ': ' + st.v['r' + i + 'n'] : '');
+  box.querySelector('#pw-tbody').hidden = !m;
+  box.querySelector('#pw-empty').hidden = !!m;
+  if (m) { box.querySelector('#pw-meals').value = m.meals; box.querySelector('#pw-qty').value = m.qty == null ? '' : m.qty; box.querySelector('#pw-days').value = m.days; box.querySelector('#pw-timing').value = m.timing || ''; }
+  const fl = box.querySelector('#pw-flag'); fl.textContent = it && it.flag && FLAGS[it.flag] ? FLAGS[it.flag] : ''; fl.hidden = !(it && it.flag && FLAGS[it.flag]);
+}
+function toolChange() {
+  const m = st.rows[st.sel]?.m; if (!m) return;
+  const g = id => document.getElementById(id), q = g('pw-qty').value.trim();
+  m.meals = g('pw-meals').value; m.qty = q === '' ? null : (parseFloat(q.replace('½', '.5')) || m.qty); m.days = Math.max(0, parseInt(g('pw-days').value, 10) || 0); m.timing = g('pw-timing').value.trim();
+  genRow(st.sel);
+}
+
+/* ---- suggestions ---- */
+let dd = null, ddRow = -1, ddHit = [], ddSel = 0;
+function closeDD() { if (dd) dd.hidden = true; ddRow = -1; }
+function openSuggest(i, el) {
+  const text = el.value, { toks, mods } = parseQuery(text);
+  ddHit = search(toks, 8); ddRow = i; ddSel = 0; ddMods = mods;
+  if (!dd) { dd = document.createElement('div'); dd.id = 'pdd'; dd.className = 'pdd'; dd.setAttribute('role', 'listbox'); document.body.appendChild(dd); }
+  if (!ddHit.length) { closeDD(); return; }
+  const r = el.getBoundingClientRect();
+  dd.style.left = Math.max(6, Math.min(r.left, innerWidth - 320)) + 'px'; dd.style.top = (r.bottom + 2) + 'px'; dd.style.width = Math.min(320, innerWidth - 12) + 'px';
+  paintDD(); dd.hidden = false;
+}
+let ddMods = {};
+function paintDD() {
+  dd.innerHTML = ddHit.map((h, k) => { const it = h.e.it, u = usual()[it.id];
+    return `<div class="opt" role="option" aria-selected="${k === ddSel}" data-k="${k}"><b>${escx(it.gen)}</b> <span class="mut">${escx(sdisp(it, h.e.st))} ${escx(it.form)}</span>${u && u.n ? ' <span class="badge">used</span>' : ''}${it.flag ? ' <span class="badge red">check</span>' : ''}<div class="mut sm">${escx(it.gname)}${it.cls ? ' · ' + escx(it.cls) : ''}</div></div>`; }).join('');
+  dd.querySelectorAll('.opt').forEach(o => o.addEventListener('pointerdown', e => { e.preventDefault(); chooseHit(+o.dataset.k); }));
+}
+function chooseHit(k) { const h = ddHit[k]; if (!h) return; const i = ddRow; closeDD(); fillRow(i, h.e, ddMods); (holders['r' + i + 'B'] || [])[0]?.el.focus(); }
+function ddKey(e, i) {
+  if (!dd || dd.hidden || ddRow !== i) { if (e.key === 'Enter') { e.preventDefault(); const nx = (holders['r' + i + 'B'] || [])[0]; nx?.el.focus(); } return; }
+  if (e.key === 'ArrowDown') { e.preventDefault(); ddSel = Math.min(ddHit.length - 1, ddSel + 1); paintDD(); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); ddSel = Math.max(0, ddSel - 1); paintDD(); }
+  else if (e.key === 'Enter' || e.key === 'Tab') { if (e.key === 'Enter') e.preventDefault(); chooseHit(ddSel); }
+  else if (e.key === 'Escape') closeDD();
+}
+addEventListener('scroll', () => closeDD(), true);
+
+/* ---- tiles, quick fill, allergy check ---- */
+function tiles() {
+  const top = formulary().filter(e => e.si === 0).map(e => ({ e, sc: e.it.pop * 2 + (usual()[e.it.id]?.n || 0) * 3 })).sort((a, b) => b.sc - a.sc).slice(0, 8);
+  return top.map(({ e }) => `<button class="tile" type="button" data-act="pw-tile" data-id="${e.it.id}"><b>${escx(e.it.gen)}</b><span>${escx(e.it.gname || e.it.cls)}</span></button>`).join('');
+}
+function quickFill(text) {
+  const parts = String(text).split(/\n|,(?=\s*[a-zA-Z])/).map(x => x.trim()).filter(Boolean); let miss = 0, n = 0;
+  parts.forEach(p => {
+    const { toks, mods } = parseQuery(p), hit = toks.length ? search(toks, 1)[0] : null;
+    if (!hit) { miss++; return; }
+    const i = firstEmpty(); if ((st.v['r' + i + 'n'] || '').trim()) { miss++; return; }
+    fillRow(i, hit.e, mods); n++;
+  });
+  alerts(); toast(`${n} line${n === 1 ? '' : 's'} filled${miss ? `, ${miss} not matched or no free line` : ''}. Check each line before signing.`, 5000);
+}
+function alerts() {
+  const box = document.getElementById('pw-alerts'); if (!box) return;
+  const p = S.rec.get(st.pid), out = [];
+  const al = p && p.allergies ? norm(p.allergies).split(/[^a-z]+/).filter(w => w.length >= 4 && !['none', 'known', 'allergy', 'allergies', 'drug', 'drugs', 'rash', 'reaction'].includes(w)) : [];
+  if (al.length) for (let i = 0; i < NROWS; i++) {
+    const m = st.rows[i].m, hay = norm((st.v['r' + i + 'n'] || '') + ' ' + (m ? byId[m.id]?.gname || '' : '') + ' ' + (st.v['r' + i + 's'] || ''));
+    const hit = al.find(w => hay.includes(w.slice(0, Math.max(5, w.length - 2))));
+    if (hit) out.push(`Line ${i + 1}: allergy on file (${escx(p.allergies)}). Text match only: it does not catch cross-reactive classes.`);
+  }
+  box.innerHTML = out.map(t => `<div class="banner bad"><div>${t}</div></div>`).join('');
+}
+
+/* ================= PDF ================= */
+const SP = { '–': '\\226', '—': '\\227', '‘': '\\221', '’': '\\222', '“': '\\223', '”': '\\224', '…': '\\205', '½': '\\275', '¼': '\\274' };
+const ps = s => { let o = ''; for (const ch of String(s)) { const c = ch.codePointAt(0); if (SP[ch]) o += SP[ch]; else if (c === 40 || c === 41 || c === 92) o += '\\' + ch; else if (c >= 32 && c <= 126) o += ch; else if (c >= 160 && c <= 255) o += '\\' + c.toString(8); else o += '?'; } return o; };
+const n2 = v => (+v).toFixed(2);
+const rgb = h => { h = h.replace('#', ''); return [0, 2, 4].map(i => (parseInt(h.substr(i, 2), 16) / 255).toFixed(3)).join(' '); };
+const FK = { r: 'F1', b: 'F2', i: 'F5', tb: 'F3' };
+function pageContent(kind) {
+  const lay = LAYOUT[kind](), stock = S.settings.mode === 'stock';
+  const dx = stock ? (Number(S.settings.ox) || 0) * PTMM : 0, dy = stock ? (Number(S.settings.oy) || 0) * PTMM : 0;
+  const SG = signers()[st.signer] || signers()[0]; let c = '0 g 0 G\n';
+  const put = (x, y, s, f, z, color, a) => { const w = tw(s, f, z), px = a === 'm' ? x - w / 2 : x; c += `BT /${FK[f]} ${n2(z)} Tf ${rgb(color)} rg ${n2(px + dx)} ${n2(y - dy)} Td (${ps(s)}) Tj ET\n`; };
+  for (const t of lay.T) { if (stock && t.lh) continue; const s = t.dyn ? SG[t.dyn] : t.s; if (s) put(t.x, t.y, s, t.f, t.z, t.c, t.a); }
+  for (const l of lay.Ln) { if (stock && l.lh) continue; c += `${n2(l.w)} w ${rgb(l.c)} RG ${n2(l.x1 + dx)} ${n2(l.y1 - dy)} m ${n2(l.x2 + dx)} ${n2(l.y2 - dy)} l S\n`; }
+  for (const b of lay.B) {
+    c += `0.7 w 0 0 0 RG ${n2(b.x + dx)} ${n2(b.y - dy)} ${b.s} ${b.s} re S\n`;
+    if (st.k[b.id]) c += `1 w 0 0 0 RG ${n2(b.x + 1.4 + dx)} ${n2(b.y + 3.6 - dy)} m ${n2(b.x + 3 + dx)} ${n2(b.y + 1.8 - dy)} l ${n2(b.x + 6.2 + dx)} ${n2(b.y + 6 - dy)} l S\n`;
+  }
+  for (const f of lay.F) {
+    const v = String(st.v[f.id] || '').replace(/[ \t]+/g, ' ').trim(); if (!v) continue;
+    if (f.area) {
+      let z = f.z, ls = wrapTxt(v, 'r', z, f.w); if (ls.length > 2) { z = 5.4; ls = wrapTxt(v, 'r', z, f.w); }
+      ls.slice(0, 2).forEach((s, k) => put(f.x, f.y - k * f.lead, s, 'r', z, BLACK, 'l'));
+    } else {
+      const fnt = f.b ? 'b' : 'r', z = fitZ(v, f.w, f.z, fnt), w = tw(v, fnt, z);
+      put(f.c ? f.x + (f.w - w) / 2 : f.x, f.y, v, fnt, z, BLACK, 'l');
+    }
+  }
+  return c;
+}
+function buildPdf(contents) {
+  const objs = [null, null], add = s => { objs.push(s); return objs.length; };
+  const fonts = { F1: 'Helvetica', F2: 'Helvetica-Bold', F5: 'Helvetica-Oblique', F3: 'Times-Bold' }, ids = {};
+  for (const k in fonts) ids[k] = add(`<< /Type /Font /Subtype /Type1 /BaseFont /${fonts[k]} /Encoding /WinAnsiEncoding >>`);
+  const res = `<< /Font << ${Object.entries(ids).map(([k, id]) => `/${k} ${id} 0 R`).join(' ')} >> >>`, kids = [];
+  contents.forEach(c => { const cid = add(`<< /Length ${c.length} >>\nstream\n${c}endstream`); kids.push(add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources ${res} /Contents ${cid} 0 R >>`)); });
+  objs[0] = '<< /Type /Catalog /Pages 2 0 R >>'; objs[1] = `<< /Type /Pages /Kids [${kids.map(k => k + ' 0 R').join(' ')}] /Count ${kids.length} >>`;
+  const info = add('<< /Producer (Clinic EMR) /Title (Clinic print) >>');
+  let out = '%PDF-1.4\n'; const offs = [];
+  objs.forEach((o, i) => { offs.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const x = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + offs.map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('') + `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R /Info ${info} 0 R >>\nstartxref\n${x}\n%%EOF`;
+  const b = new Uint8Array(out.length); for (let i = 0; i < out.length; i++) b[i] = out.charCodeAt(i) & 255; return b;
+}
+const pdfName = () => { const d = new Date(), p2 = n => String(n).padStart(2, '0'); return `Clinic-print-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}.pdf`; };  // no patient details in the file name (RA 10173)
+
+/* ================= save ================= */
+function savePdf() {
+  const kinds = picked();
+  if (!kinds.length) { toast('Tick at least one page to print.'); return; }
+  if (kinds.includes('rx') && !st.rows.some((r, i) => (st.v['r' + i + 'n'] || '').trim())) { toast('The prescription has no medication lines. Untick it or add a line.'); return; }
+  const claim = kinds.includes('cert') ? claimControl() : null;
+  let bytes;
+  try { bytes = buildPdf(kinds.map(pageContent)); } catch (e) { releaseControl(claim); toast('Could not build the PDF: ' + e.message, 7000); return; }
+  const file = new File([bytes], pdfName(), { type: 'application/pdf' });
+  const done = () => persist(kinds).then(() => toast(`PDF ready (${kinds.length} page${kinds.length > 1 ? 's' : ''}).` + (st.pid ? ' Saved to the patient’s file.' : ''), 5000)).catch(e => toast('PDF made, but saving to the record failed: ' + e.message, 7000));
+  if (navigator.maxTouchPoints > 0 && navigator.canShare && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], title: 'Clinic print' }).then(done, e => {
+      if (e && e.name === 'AbortError') { releaseControl(claim); return; }
+      downloadFile(file); done();
+    });
+  } else { downloadFile(file); done(); }
+}
+async function persist(kinds) {
+  const iso = parseDisp(st.v.date) || today(), pid = st.pid;
+  if (kinds.includes('rx')) {
+    const rows = st.rows.map((r, i) => ({ n: st.v['r' + i + 'n'] || '', s: st.v['r' + i + 's'] || '', B: st.v['r' + i + 'B'] || '', L: st.v['r' + i + 'L'] || '', D: st.v['r' + i + 'D'] || '', a: st.v['r' + i + 'a'] || '', m: r.m })).filter(r => r.n.trim());
+    if (pid) {
+      const rec = await saveRec('rx', { pid, date: iso, rx_drug: rows.map(r => r.n + (r.s ? ' (' + r.s.split(' · ')[0] + ')' : '')), rx_sig: rows.map(r => [r.B && 'B ' + r.B, r.L && 'L ' + r.L, r.D && 'D ' + r.D].filter(Boolean).join(' · ') || (r.s.split(' · ')[1] || '')), rx_qty: rows.map(r => r.a), rx_notes: '', pad: { rows, follow: st.v.follow || '' } }, st.rxId || undefined);
+      st.rxId = rec.id;
+    }
+    await learn(rows);
+  }
+  for (const kind of ['cert', 'ref']) {
+    if (!kinds.includes(kind)) continue;
+    const ref = kind === 'ref', v = {}, k = {};
+    Object.keys(st.v).forEach(id => { if (!/^r\d+[nsBLDa]$/.test(id) && st.v[id]) v[id] = st.v[id]; });
+    Object.keys(st.k).forEach(id => { if (st.k[id]) k[id] = true; });
+    const ctl = ref ? '' : (st.v.control_no || '');
+    const body = ref ? `Referral to Dr. ${v.to_dr || ''}${v.specialty ? ' (' + v.specialty + ')' : ''}: ${v.diagnosis_1 || ''}` : `Medical certificate ${ctl}: ${[v.diagnosis_1, v.diagnosis_2].filter(Boolean).join('; ')}`;
+    if (pid) {
+      const rec = await saveRec('cert', { pid, date: iso, ctype: ref ? 'Referral' : 'Medical certificate', ctl, body, padc: { kind, v, k, signer: st.signer } }, ref ? st.refId || undefined : st.certId || undefined);
+      if (ref) st.refId = rec.id; else st.certId = rec.id;
+    } else if (!ref && ctl && CTL.test(ctl)) {        // walk-in: keep only the control number, no patient details
+      if (!st.certId) { const rec = await saveRec('cert', { pid: '', date: iso, ctype: 'Certificate (walk-in)', ctl, ledger: true }); st.certId = rec.id; }
+    }
+  }
+}
+async function learn(rows) {
+  const u = { ...usual() }; let ch = false;
+  rows.forEach(r => { if (!r.m) return; const o = u[r.m.id] || { n: 0 }; u[r.m.id] = { n: (o.n || 0) + 1, meals: r.m.meals, qty: r.m.qty, days: byId[r.m.id] && isMaint(byId[r.m.id]) ? o.days : r.m.days }; ch = true; });
+  if (ch) await saveSettings({ rxUsual: u });
+}
+
+/* ================= view ================= */
+function html() {
+  const pk = (k, t) => `<label class="pk"><input type="checkbox" data-pk="${k}"> ${t}</label>`;
+  const seg = (m, t) => `<button type="button" class="segb" data-act="pw-mode" data-mode="${m}" aria-pressed="${(S.settings.mode || 'full') === m}">${t}</button>`;
+  return `<div id="pw-root">
+  <div class="row sp"><h1>Print</h1><span class="mut sm">A5 · Rx, certificate, referral</span></div>
+  <div class="card pstrip">
+    <div class="row"><b>Print:</b>${pk('rx', 'Prescription')}${pk('cert', 'Medical Certificate')}${pk('ref', 'Referral')}</div>
+    <div class="row" style="margin-top:10px">
+      <input id="pw-pt" list="pw-ptlist" placeholder="Patient (blank = walk-in)" autocomplete="off" style="flex:1;min-width:220px">
+      <datalist id="pw-ptlist"></datalist>
+      <button class="btn sm" type="button" data-act="pw-new">New / clear</button>
+    </div>
+    <div class="row" style="margin-top:10px"><span class="seg">${seg('full', 'Full pad')}${seg('stock', 'Pre-printed stock')}</span>
+      <label class="sm mut">Physician for certificate / referral <select id="pw-signer"><option value="0">Dr. Conrado M. Mercado (IM)</option><option value="1">Dr. Rouselle Q. Mercado (Peds)</option></select></label>
+      <button class="btn primary" type="button" data-act="pw-save" style="margin-left:auto">Save PDF</button></div>
+  </div>
+  <div id="pw-alerts"></div>
+  <section id="pw-rx"><h2>Prescription</h2>
+    <div class="card" id="pw-tools">
+      <div class="row sp"><b id="pw-linelabel">Line 1</b><button class="btn sm" type="button" data-act="pw-clearrow">Clear line</button></div>
+      <p class="mut sm" id="pw-empty">Tap a numbered line on the pad and type a brand or generic name. Add <b>bid</b>, <b>tid</b>, <b>hs</b> or <b>14d</b> to set frequency and days in one go. Dose and amount are suggestions: check them for this patient.</p>
+      <div id="pw-flag" class="banner warn" hidden></div>
+      <div id="pw-tbody" class="grid" hidden>
+        <label class="f"><span>Pattern</span><select id="pw-meals">${MEAL_OPTS.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></label>
+        <label class="f"><span>Qty per dose</span><input id="pw-qty" inputmode="decimal" autocomplete="off"></label>
+        <label class="f"><span>Days</span><input id="pw-days" type="number" min="0" inputmode="numeric"></label>
+        <label class="f"><span>Timing</span><input id="pw-timing" autocomplete="off" placeholder="after meals…"></label>
+      </div>
+      <div class="row" style="margin-top:8px">${[7, 14, 30, 60, 90].map(d => `<button class="pchip" type="button" data-act="pw-days" data-d="${d}">${d} d</button>`).join('')}</div>
+    </div>
+    <div class="shwrap"><div id="sh-rx"></div></div>
+    <div class="row" style="justify-content:center;margin:10px 0"><span class="mut sm">Follow-up</span>
+      ${[['d', 7, '1 wk'], ['d', 14, '2 wks'], ['m', 1, '1 mo'], ['m', 2, '2 mo'], ['m', 3, '3 mo']].map(([u, n, t]) => `<button class="pchip" type="button" data-act="pw-fu" data-u="${u}" data-n="${n}">${t}</button>`).join('')}
+      <input type="date" id="pw-fudate" aria-label="Follow-up date"><button class="pchip" type="button" data-act="pw-fu" data-u="x">Clear</button></div>
+    <div class="card"><b>Your usual medications</b> <span class="mut sm">tap to add</span><div class="tiles" id="pw-tiles" style="margin-top:8px"></div></div>
+    <div class="card"><b>Type the whole plan</b><p class="mut sm" style="margin:4px 0 8px">One drug per line or separated by commas, e.g. <i>provasc 10 od, itorvaz 40 hs, sucranorm bid 30d</i>. Device dictation works in this box.</p>
+      <textarea id="pw-qf" rows="3" style="width:100%" placeholder="provasc 10 od, itorvaz 40 hs"></textarea><div style="margin-top:8px"><button class="btn sm" type="button" data-act="pw-qf">Fill the lines</button></div></div>
+  </section>
+  <section id="pw-cert"><h2>Medical Certificate</h2><div class="row" style="margin-bottom:8px"><button class="btn sm" type="button" data-act="pw-today">Today</button><span class="mut sm">Control number is assigned when you Save PDF and is never reused.</span></div><div class="shwrap"><div id="sh-cert"></div></div></section>
+  <section id="pw-ref"><h2>Referral</h2><div class="shwrap"><div id="sh-ref"></div></div></section>
+  <p class="mut sm">Name, age, sex, address and date are typed once and shared by every page. Saved PDFs contain patient identifiers (RA 10173): keep them on your own device. The PDF file name carries no patient details. Generic names and doses come from your formulary list and are suggestions only; the physician verifies every line.</p>
+  </div>`;
+}
+function showSections() {
+  ['rx', 'cert', 'ref'].forEach(k => { const s = document.getElementById('pw-' + k); if (s) s.hidden = !pick[k]; });
+  $$('#pw-root [data-pk]').forEach(i => { i.checked = !!pick[i.dataset.pk]; });
+  try { localStorage.setItem('emr:pick', JSON.stringify(pick)); } catch { }
+  if (!picked().length && document.getElementById('pw-alerts')) document.getElementById('pw-alerts').insertAdjacentHTML('afterbegin', '');
+  scaleSheets();
+}
+function resetState() {
+  st.v = {}; st.k = {}; st.rows = Array.from({ length: NROWS }, () => ({ m: null })); st.sel = 0; st.pid = ''; st.rxId = ''; st.certId = ''; st.refId = '';
+  st.v.date = disp(new Date());
+}
+function initPatient(pid) {
+  resetState(); const p = S.rec.get(pid); if (!p) return; st.pid = pid;
+  st.v.name = pfull(p); st.v.address = p.address || ''; st.v.age = ageY(p); st.v.sex = p.sex || '';
+  st.k.male = p.sex === 'M'; st.k.female = p.sex === 'F';
+  const enc = forPatient(pid).filter(r => r.type === 'encounter').sort(byDateDesc)[0];
+  if (enc) {
+    const n = normEnc(enc), dx = lines(n.dx);
+    if (dx[0]) st.v.diagnosis_1 = dx[0].slice(0, 120); if (dx[1]) st.v.diagnosis_2 = dx[1].slice(0, 120);
+    if (enc.date) st.v.date_seen = disp(new Date(enc.date + 'T00:00'));
+    if (n.fuOn && n.fu && n.fu >= today()) st.v.follow = disp(new Date(n.fu + 'T00:00'));
+  }
+}
+function loadFrom(id) {
+  const r = S.rec.get(id); if (!r || r.deleted) return;
+  if (r.pad) { r.pad.rows.slice(0, NROWS).forEach((x, i) => { st.rows[i] = { m: x.m || null }; st.v['r' + i + 'n'] = x.n; st.v['r' + i + 's'] = x.s; st.v['r' + i + 'B'] = x.B; st.v['r' + i + 'L'] = x.L; st.v['r' + i + 'D'] = x.D; st.v['r' + i + 'a'] = x.a; st.rows[i].name = x.n; }); pick.rx = true; }
+  if (r.padc) { const skip = ['control_no', 'date', 'name', 'age', 'address', 'sex']; Object.entries(r.padc.v || {}).forEach(([k, v]) => { if (!skip.includes(k)) st.v[k] = v; }); Object.entries(r.padc.k || {}).forEach(([k, v]) => { if (k !== 'male' && k !== 'female') st.k[k] = v; }); pick[r.padc.kind] = true; }
+}
+function fillPatientList() {
+  const dl = document.getElementById('pw-ptlist'); if (!dl) return;
+  dl.innerHTML = list('patient').sort((a, b) => pname(a).localeCompare(pname(b))).map(p => `<option value="${esc(pname(p))}${p.dob ? ' · ' + esc(age(p.dob)) : ''}">`).join('');
+}
+function findPatient(val) { return list('patient').find(p => `${pname(p)}${p.dob ? ' · ' + age(p.dob) : ''}` === val); }
+
+async function mount(q) {
+  if (st.dev === null) { try { st.dev = (await idb.get('meta', 'devCode')) || ''; } catch { st.dev = ''; } }
+  formulary();
+  const p = q.get('p'), from = q.get('from');
+  if (p && p !== st.pid) initPatient(p);
+  else if (!st.mounted) resetState();
+  if (from) { loadFrom(from); history.replaceState(null, '', '#/print' + (p ? '?p=' + p : '')); }
+  st.mounted = true;
+  const root = document.getElementById('pw-root'); if (!root) return;
+  ['rx', 'cert', 'ref'].forEach(renderSheet);
+  if (!st.v.control_no || !st.auto) refreshControl(); else setValue('control_no', st.v.control_no);
+  fillPatientList();
+  const pt = document.getElementById('pw-pt'); if (st.pid) pt.value = pname(S.rec.get(st.pid)) + (S.rec.get(st.pid).dob ? ' · ' + age(S.rec.get(st.pid).dob) : '');
+  pt.addEventListener('change', () => { const x = findPatient(pt.value); if (x) { initPatient(x.id); remountSheets(); } else if (!pt.value.trim() && st.pid) { initPatient(''); remountSheets(); } });
+  document.getElementById('pw-signer').value = String(st.signer);
+  document.getElementById('pw-signer').addEventListener('change', e => { st.signer = +e.target.value; try { localStorage.setItem('emr:signer', String(st.signer)); } catch { } ['cert', 'ref'].forEach(renderSheet); });
+  $$('#pw-root [data-pk]').forEach(i => i.addEventListener('change', () => { pick[i.dataset.pk] = i.checked; showSections(); }));
+  ['pw-meals', 'pw-qty', 'pw-days', 'pw-timing'].forEach(id => document.getElementById(id).addEventListener(id === 'pw-meals' ? 'change' : 'input', toolChange));
+  document.getElementById('pw-fudate').addEventListener('change', e => { if (e.target.value) setValue('follow', disp(new Date(e.target.value + 'T00:00'))); });
+  document.getElementById('pw-tiles').innerHTML = tiles();
+  showSections(); syncTools(); alerts();
+}
+function remountSheets() {
+  ['rx', 'cert', 'ref'].forEach(renderSheet); refreshControl();
+  const pt = document.getElementById('pw-pt'), p = S.rec.get(st.pid); if (pt && p) pt.value = pname(p) + (p.dob ? ' · ' + age(p.dob) : '');
+  syncTools(); alerts();
+}
+
+/* ================= actions ================= */
+Object.assign(ACTIONS, {
+  'pw-save': () => savePdf(),
+  'pw-new': () => { resetState(); const pt = document.getElementById('pw-pt'); if (pt) pt.value = ''; remountSheets(); toast('Cleared. Nothing was saved.'); },
+  'pw-mode': async el => { await saveSettings({ mode: el.dataset.mode }); $$('#pw-root [data-act=pw-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === el.dataset.mode))); toast(el.dataset.mode === 'stock' ? 'Pre-printed stock: only typed text is printed' : 'Full pad: letterhead and lines are printed'); },
+  'pw-today': () => setValue('date', disp(new Date())),
+  'pw-clearrow': () => clearRow(st.sel),
+  'pw-days': el => { const m = st.rows[st.sel]?.m; if (!m) return; m.days = +el.dataset.d; genRow(st.sel); },
+  'pw-tile': el => { const e = formulary().find(x => x.it.id === el.dataset.id && x.si === 0); if (!e) return; fillRow(firstEmpty(), e, {}); alerts(); },
+  'pw-qf': () => { const t = document.getElementById('pw-qf'); quickFill(t.value); t.value = ''; },
+  'pw-fu': el => {
+    if (el.dataset.u === 'x') { setValue('follow', ''); document.getElementById('pw-fudate').value = ''; return; }
+    const d = new Date(); if (el.dataset.u === 'd') d.setDate(d.getDate() + +el.dataset.n); else d.setMonth(d.getMonth() + +el.dataset.n);
+    setValue('follow', disp(d)); document.getElementById('pw-fudate').value = ymd(d);
+  },
+});
+
+/* settings card: letterhead for the pad, supply, print shifts, formulary additions, device code */
+function settingsCard() {
+  const s = S.settings, lh = LH();
+  return `<div class="card"><h2 style="margin-top:0">Print pad: letterhead, formulary, numbering</h2>
+  <form data-submit="padset" class="fgrid">
+    <div class="grid w2">${fld('First physician', 'd1', lh.d1)}${fld('Credential line', 'd1s', lh.d1s)}${fld('Second physician (blank = none)', 'd2', lh.d2)}${fld('Credential line', 'd2s', lh.d2s)}</div>
+    ${fld('Clinic block (one line per row, max 8)', 'left', lh.left, { area: 1, rows: 6 })}
+    ${fld('Affiliations block (one line per row, max 8)', 'right', lh.right, { area: 1, rows: 6 })}
+    <div class="grid">${fld('Name above licence', 'sig', lh.sig)}${fld('PRC Lic. No.', 'lic', lh.lic)}${fld('PTR No.', 'ptr', lh.ptr)}${fld('Second physician PRC No.', 'lic2', lh.lic2)}</div>
+    <div class="grid">${sel('Supply for maintenance drugs', 'supply', String(s.supply || 90), [['30', '1 month (30 days)'], ['60', '2 months (60 days)'], ['90', '3 months (90 days)']])}${fld('Print shift X (mm)', 'ox', s.ox ?? 0, { type: 'number' })}${fld('Print shift Y (mm)', 'oy', s.oy ?? 0, { type: 'number' })}</div>
+    <p class="sm mut" style="margin:0">Print shifts apply only in Pre-printed stock mode (positive = right / down).</p>
+    ${fld('My formulary additions or overrides (one per line: brand|dose|form||class|qty|pattern|days|timing|directions|amount|flag)', 'formAdd', s.formAdd || '', { area: 1, rows: 5 })}
+    <div><button class="btn primary" type="submit">Save</button></div>
+  </form>
+  <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
+  <form data-submit="devcode" class="fgrid"><b>Certificate numbering on this device</b>
+    <p class="sm mut" style="margin:0">Leave the device code blank on your main device (numbers continue from 2026-0015). On any other device enter one letter (e.g. B), so its numbers read 2026-B0001 and never clash after a merge. Next number here: <b>${esc(nextControl())}</b></p>
+    <div class="grid">${fld('Device code (one letter)', 'code', st.dev || '')}</div><div><button class="btn" type="submit">Save device code</button></div></form></div>`;
+}
+Object.assign(SUBMITS, {
+  async padset(f) {
+    const o = getForm(f);
+    await saveSettings({ lh: { d1: o.d1, d1s: o.d1s, d2: o.d2, d2s: o.d2s, left: o.left, right: o.right, sig: o.sig, lic: o.lic, ptr: o.ptr, lic2: o.lic2 }, supply: +o.supply || 90, ox: +o.ox || 0, oy: +o.oy || 0, formAdd: o.formAdd || '' });
+    toast('Saved');
+  },
+  async devcode(f) {
+    st.dev = (getForm(f).code || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 1);
+    await setMeta('devCode', st.dev); toast(st.dev ? 'Device code ' + st.dev + ' saved' : 'Device code cleared'); render();
+  },
+});
+
+window.PADWB = { html, mount, settingsCard, nextControl, _t: { parseQuery, search, formulary, nextControl, pageContent, buildPdf, st, LAYOUT, parseDisp, quickFill, fillRow, genRow, savePdf, persist } };
+})();

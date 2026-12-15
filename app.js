@@ -5,7 +5,7 @@
      they leave the app, then handed to the OS share sheet (Save to Files -> iCloud Drive) or downloaded.
    - Import merges per record (newest updatedAt wins) or replaces everything. */
 
-const VERSION = '0.1.0', SCHEMA = 1, KDF_ITER = 600000, MAGIC = 'EMRBAK';
+const VERSION = '0.3.0', SCHEMA = 1, KDF_ITER = 600000, MAGIC = 'EMRBAK';
 const TYPES = ['patient', 'encounter', 'preop', 'rx', 'cert', 'appt'];
 
 /* ---------- helpers ---------- */
@@ -293,7 +293,7 @@ function refreshBanner() { const b = $('#banner'); if (b) b.innerHTML = bannerHT
 
 function shell(active, main) {
   const L = (h, k, ico, t) => `<a href="#/${h}" class="${active === k ? 'on' : ''}"><b>${ico}</b>${t}</a>`;
-  return `<div class="app"><nav class="nav"><div class="brand">Clinic EMR</div>${L('', 'today', '▦', 'Today')}${L('patients', 'patients', '☰', 'Patients')}${L('settings', 'settings', '☁', 'Backup')}</nav>
+  return `<div class="app"><nav class="nav"><div class="brand">Clinic EMR</div>${L('', 'today', '▦', 'Today')}${L('patients', 'patients', '☰', 'Patients')}${L('print', 'print', '⎙', 'Print')}${L('settings', 'settings', '☁', 'Backup')}</nav>
   <main><div id="banner">${bannerHTML()}</div>${main}</main></div>`;
 }
 
@@ -350,10 +350,10 @@ function patientForm(id) {
 
 const REC_META = { encounter: ['Visit', 'enc'], preop: ['Preop', 'pre'], rx: ['Rx', 'rx'], cert: ['Cert', 'cert'], appt: ['Appt', 'appt'] };
 function recSummary(r) {
-  if (r.type === 'encounter') return r.cc || r.a || 'Clinic visit';
+  if (r.type === 'encounter') { const n = normEnc(r); return n.cc || n.dx || 'Clinic visit'; }
   if (r.type === 'preop') return `${r.procedure || 'Preop evaluation'}`;
   if (r.type === 'rx') return arr(r.rx_drug).filter(Boolean).join('; ') || 'Prescription';
-  if (r.type === 'cert') return r.ctype || 'Certificate';
+  if (r.type === 'cert') return (r.ctype || 'Certificate') + (r.ctl ? ' ' + r.ctl : '');
   if (r.type === 'appt') return r.reason || 'Appointment';
   return '';
 }
@@ -368,27 +368,57 @@ function patientView(id) {
   ${p.address ? `<div class="sm mut">${esc(p.address)}</div>` : ''}
   <div style="margin-top:6px">${p.allergies ? `<span class="allergy">Allergies: ${esc(p.allergies)}</span>` : '<span class="mut sm">No allergies recorded</span>'}</div>
   ${blk('Comorbidities', p.comorbid)}${blk('Current medications', p.meds)}${blk('Notes', p.notes)}</div>
-  <div class="row" style="margin-bottom:12px"><a class="btn primary" href="#/encounter/new?p=${id}">+ Visit</a><a class="btn" href="#/preop/new?p=${id}">+ Preop</a><a class="btn" href="#/rx/new?p=${id}">+ Rx</a><a class="btn" href="#/cert/new?p=${id}">+ Certificate</a><a class="btn" href="#/appt/new?p=${id}">+ Appt</a></div>
+  <div class="row" style="margin-bottom:12px"><a class="btn primary" href="#/encounter/new?p=${id}">+ Visit</a><a class="btn" href="#/preop/new?p=${id}">+ Preop</a><a class="btn" href="#/print?p=${id}">⎙ Rx / Cert / Referral</a><a class="btn" href="#/appt/new?p=${id}">+ Appt</a></div>
   <h2>Timeline</h2><div class="card">${rows || '<p class="mut" style="margin:.3rem 0">No records yet.</p>'}</div>`;
 }
 
 /* ----- encounter ----- */
+// Visit-note boxes: CC, HPI, PMH, PE, Results, Dx, Tx, Plans, Follow-up (tick + date).
+// Visits saved by v0.1 (SOAP fields s/o/a/plan) are mapped onto the new boxes when read.
+function normEnc(r) {
+  const legacy = ['hpi', 'pmh', 'pe', 'results', 'dx', 'tx', 'plans'].every(k => r[k] === undefined);
+  const n = legacy ? { ...r, hpi: r.s || '', pe: r.o || '', dx: r.a || '', plans: r.plan || '' } : { ...r };
+  n.fuOn = r.fuOn !== undefined ? !!r.fuOn : !!r.fu;
+  return n;
+}
 function encounterForm(r, p) {
-  const t = REC_META.encounter;
+  const n = normEnc(r);
+  if (!r.id && !n.pmh && p.comorbid) n.pmh = p.comorbid; // prefilled from the patient record; edit freely
+  const box = (label, name, rows) => fld(label, name, n[name], { area: 1, rows });
+  const chip = (d, t) => `<button type="button" class="btn sm" data-act="fu-chip" data-d="${d}">${t}</button>`;
   return `<h1>${r.id ? 'Visit' : 'New visit'}</h1>${ptBar(p)}
   <form data-submit="encounter" data-live="encounter" data-id="${r.id || ''}" data-pid="${p.id}" class="fgrid">
     <div class="grid">${fld('Date', 'date', r.date || today(), { type: 'date', req: 1 })}${sel('Type', 'etype', r.etype || 'Clinic visit', ['Clinic visit', 'Follow-up', 'Preop evaluation', 'Teleconsult'])}</div>
+    <details class="dict"><summary class="btn">🎤 Dictate / AI assist</summary>
+      <p class="sm mut">Dictate or paste text that starts each part with its heading, e.g. “chief complaint … history of present illness … past medical history … physical exam … results: … diagnosis: … treatment: … plan: … follow up in 2 weeks”, then tap <b>Fill boxes</b>. Splitting happens on this device. You can also use your keyboard’s own mic key inside any box.</p>
+      <textarea id="dict-text" rows="5" placeholder="Dictation or AI reply goes here"></textarea>
+      <div class="row" style="margin-top:8px">
+        <select id="dict-lang" style="width:auto"><option value="en-US">English (US)</option><option value="en-PH">English (PH)</option><option value="fil-PH">Filipino</option></select>
+        <button type="button" class="btn sm" id="dict-mic" data-act="dict-mic">🎤 Start mic</button>
+        <button type="button" class="btn sm primary" data-act="dict-fill">Fill boxes</button>
+        <button type="button" class="btn sm" data-act="dict-ai">Copy AI prompt…</button>
+        <button type="button" class="btn sm" data-act="dict-clear">Clear</button>
+      </div>
+      <label class="chk"><input type="checkbox" id="dict-replace"><span>Replace existing text in the boxes it fills (otherwise it is added below)</span></label>
+    </details>
+    ${box('Chief complaint (CC)', 'cc', 2)}
+    ${box('History of present illness (HPI)', 'hpi', 5)}
+    ${box('Past medical history (PMH)', 'pmh', 3)}
     <h3>Vitals</h3>
     <div class="grid">${fld('BP (mmHg)', 'bp', r.bp, { ph: '120/80' })}${fld('HR (/min)', 'hr', r.hr, { type: 'number', attrs: 'inputmode="numeric"' })}${fld('RR (/min)', 'rr', r.rr, { type: 'number', attrs: 'inputmode="numeric"' })}
     ${fld('Temp (°C)', 'temp', r.temp, { type: 'number', attrs: 'step="0.1" inputmode="decimal"' })}${fld('SpO₂ (%)', 'spo2', r.spo2, { type: 'number', attrs: 'inputmode="numeric"' })}
     ${fld('Weight (kg)', 'wt', r.wt, { type: 'number', attrs: 'step="0.1" inputmode="decimal"' })}${fld('Height (cm)', 'ht', r.ht, { type: 'number', attrs: 'step="0.1" inputmode="decimal"' })}</div>
     <div class="live sm" id="bmi-out"></div>
-    ${fld('Chief complaint', 'cc', r.cc)}
-    ${fld('Subjective (HPI, ROS)', 's', r.s, { area: 1, rows: 4 })}
-    ${fld('Objective (PE, results)', 'o', r.o, { area: 1, rows: 4 })}
-    ${fld('Assessment', 'a', r.a, { area: 1, rows: 3 })}
-    ${fld('Plan', 'plan', r.plan, { area: 1, rows: 4 })}
-    ${fld('Follow-up date (adds to appointments)', 'fu', r.fu, { type: 'date' })}
+    ${box('Physical examination (PE)', 'pe', 5)}
+    ${box('Results (labs, imaging, ECG)', 'results', 3)}
+    ${box('Diagnosis (Dx)', 'dx', 3)}
+    ${box('Treatment (Tx)', 'tx', 4)}
+    ${box('Plans', 'plans', 4)}
+    <div class="card fubox">
+      <label class="chk"><input type="checkbox" name="fuOn"${n.fuOn ? ' checked' : ''}><span><b>Follow-up</b> (tick to schedule; it is added to Today’s appointments)</span></label>
+      <div class="row">${fld('Follow-up date', 'fu', n.fu, { type: 'date', attrs: n.fuOn ? '' : 'disabled' })}</div>
+      <div class="row" style="margin-top:8px">${chip(7, '1 wk')}${chip(14, '2 wk')}${chip(30, '1 mo')}${chip(90, '3 mo')}</div>
+    </div>
     <div class="stickybar"><button class="btn primary" type="submit" value="save">Save</button><button class="btn" type="submit" value="print">Save &amp; print</button><a class="btn" href="#/patient/${p.id}">Cancel</a>
     ${r.id ? `<button class="btn danger" type="button" data-act="delete-rec" data-id="${r.id}">Delete</button>` : ''}</div>
   </form>`;
@@ -535,6 +565,7 @@ function rxForm(r, p) {
     <div><button type="button" class="btn sm" data-act="add-row" data-tpl="rx">+ Add item</button></div>
     ${fld('Notes / instructions to patient', 'rx_notes', r.rx_notes, { area: 1, rows: 2 })}
     <div class="stickybar"><button class="btn primary" type="submit" value="save">Save</button><button class="btn" type="submit" value="print">Save &amp; print</button><a class="btn" href="#/patient/${p.id}">Cancel</a>
+    ${r.pad ? `<a class="btn" href="#/print?p=${p.id}&from=${r.id}">Copy to Print</a>` : ''}
     ${r.id ? `<button class="btn danger" type="button" data-act="delete-rec" data-id="${r.id}">Delete</button>` : ''}</div>
   </form>`;
 }
@@ -564,6 +595,7 @@ function certForm(r, p) {
     <div><button type="button" class="btn sm" data-act="fill-cert">Generate text from the fields above</button></div>
     ${fld('Certificate text (editable)', 'body', r.body, { area: 1, rows: 8 })}
     <div class="stickybar"><button class="btn primary" type="submit" value="save">Save</button><button class="btn" type="submit" value="print">Save &amp; print</button><a class="btn" href="#/patient/${p.id}">Cancel</a>
+    ${r.padc ? `<a class="btn" href="#/print?p=${p.id}&from=${r.id}">Copy to Print</a>` : ''}
     ${r.id ? `<button class="btn danger" type="button" data-act="delete-rec" data-id="${r.id}">Delete</button>` : ''}</div>
   </form>`;
 }
@@ -610,11 +642,120 @@ function settingsView() {
       <p class="sm mut" style="margin:0">Left blank, a number is simply not printed. Nothing is filled in for you.</p>
       <div><button class="btn primary" type="submit">Save letterhead</button></div>
     </form></div>
+  ${PADWB.settingsCard()}
   <div class="card"><h2 style="margin-top:0">This device</h2>
     <div class="sm">Version ${VERSION} · storage ${S.persisted === true ? 'marked persistent' : 'not guaranteed persistent (back up regularly)'} · device ${esc((S.deviceId || '').slice(0, 8))}<br>
     ${S.rec.size} records stored in this browser. On iPad/iPhone, install via Share ▸ Add to Home Screen so Safari does not evict the data.</div>
     <div style="margin-top:10px"><button class="btn danger sm" data-act="wipe">Erase all data on this device…</button></div></div>`;
 }
+
+/* ---------- dictation: split headed text into the visit-note boxes (local, no network) ---------- */
+// Long phrases ("chief complaint", "history of present illness", ...) count as headings anywhere.
+// Short words (results, diagnosis, treatment, plan, follow-up, CC, PE, ...) count only when followed by ":" or at the start of a line/sentence,
+// so "the plan was explained" inside a sentence does not split the note.
+const DICT = (() => {
+  const defs = {
+    cc: [['chief complaints', 1], ['chief complaint', 1], ['cc', 0]],
+    hpi: [['history of present illness', 1], ['hpi', 0]],
+    pmh: [['past medical history', 1], ['pmh', 0]],
+    pe: [['physical examination', 1], ['physical exam', 1], ['pe', 0]],
+    results: [['laboratory results', 0], ['results', 0], ['result', 0], ['labs', 0]],
+    dx: [['diagnoses', 0], ['diagnosis', 0], ['impression', 0], ['assessment', 0], ['dx', 0]],
+    tx: [['treatment', 0], ['tx', 0]],
+    plans: [['plans', 0], ['plan', 0]],
+    fu: [['follow-up', 0], ['follow up', 0], ['followup', 0], ['f/u', 0]],
+  };
+  const list = [], map = {};
+  for (const k in defs) for (const [ph, strong] of defs[k]) { list.push(ph); map[ph] = { k, strong: !!strong }; }
+  list.sort((a, b) => b.length - a.length);
+  const alt = list.map(x => x.replace(/[-/]/g, '\\$&').replace(/ /g, '\\s+')).join('|');
+  return { map, re: new RegExp('\\b(' + alt + ')(?!\\w)', 'gi') };
+})();
+function parseDictation(text) {
+  const re = new RegExp(DICT.re.source, 'gi'), marks = []; let m;
+  while ((m = re.exec(text))) {
+    const d = DICT.map[m[1].toLowerCase().replace(/\s+/g, ' ')]; if (!d) continue;
+    const before = text.slice(0, m.index).replace(/[ \t]+$/, ''), colon = text.slice(m.index + m[0].length).match(/^\s*:/);
+    if (d.strong || colon || before === '' || /[\n.;!?]$/.test(before)) marks.push({ k: d.k, start: m.index, end: m.index + m[0].length + (colon ? colon[0].length : 0) });
+  }
+  const fields = {}, lead = marks.length ? text.slice(0, marks[0].start).trim() : text.trim();
+  marks.forEach((mk, i) => {
+    let seg = text.slice(mk.end, i + 1 < marks.length ? marks[i + 1].start : text.length);
+    seg = seg.replace(/^[\s:,\-–—]+/, '').replace(/[\s,;:\-–—]+$/, '').trim();
+    if (!seg) return;
+    seg = seg[0].toUpperCase() + seg.slice(1);
+    fields[mk.k] = fields[mk.k] ? fields[mk.k] + '\n' + seg : seg;
+  });
+  return { fields, lead, found: marks.length };
+}
+const NUMW = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+function parseFollowUp(raw, base) {
+  const t = raw.toLowerCase(); let m;
+  if ((m = t.match(/\b(\d{4})-(\d{2})-(\d{2})\b/))) return m[0];
+  if ((m = t.match(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/))) return `${m[3]}-${pad(+m[1])}-${pad(+m[2])}`; // mm/dd/yyyy
+  if ((m = t.match(/\b(\d{1,3}|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(day|week|month)s?\b/))) {
+    const n = NUMW[m[1]] ?? +m[1];
+    if (m[2] === 'month') { const d = new Date(base + 'T00:00'); d.setMonth(d.getMonth() + n); return ymd(d); }
+    return addDays(base, n * (m[2] === 'week' ? 7 : 1));
+  }
+  if (/\bnext week\b/.test(t)) return addDays(base, 7);
+  if (/\bnext month\b/.test(t)) { const d = new Date(base + 'T00:00'); d.setMonth(d.getMonth() + 1); return ymd(d); }
+  if (/\btomorrow\b/.test(t)) return addDays(base, 1);
+  if ((m = t.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?/))) {
+    let y = m[3] ? +m[3] : +base.slice(0, 4), d = `${y}-${pad(MONTHS.indexOf(m[1]) + 1)}-${pad(+m[2])}`;
+    if (!m[3] && d < base) d = `${y + 1}-${d.slice(5)}`;
+    return d;
+  }
+  return null;
+}
+function applyDictation(f) {
+  const text = $('#dict-text').value;
+  if (!text.trim()) { toast('Nothing to fill: dictate or paste text first.'); return; }
+  const { fields, lead, found } = parseDictation(text);
+  if (!found) { toast('No headings found. Start each part with: chief complaint, history of present illness, past medical history, physical exam, results, diagnosis, treatment, plan, follow-up.', 8000); return; }
+  if (lead) fields.hpi = fields.hpi ? lead + '\n' + fields.hpi : lead;
+  const replace = $('#dict-replace').checked, filled = [];
+  const put = (name, val) => {
+    const el = f.elements[name]; if (!el) return;
+    el.value = (replace || !el.value.trim()) ? val : el.value.replace(/\s+$/, '') + '\n' + val;
+    if (!filled.includes(name)) filled.push(name);
+  };
+  for (const k of ['cc', 'hpi', 'pmh', 'pe', 'results', 'dx', 'tx', 'plans']) if (fields[k]) put(k, fields[k]);
+  let note = '';
+  if (fields.fu) {
+    const d = parseFollowUp(fields.fu, f.elements.date.value || today());
+    f.elements.fuOn.checked = true;
+    if (d) f.elements.fu.value = d;
+    else { put('plans', 'Follow-up: ' + fields.fu); note = ' Follow-up ticked, but no date could be read: set it.'; }
+  }
+  LIVE.encounter(f);
+  toast(`Filled ${filled.length} box${filled.length === 1 ? '' : 'es'}${fields.fu ? ' + follow-up' : ''}.${lead ? ' Text before the first heading was added to HPI.' : ''}${note} Check each box before saving.`, 7000);
+}
+const aiPrompt = (who, text) => `Reorganize the clinic dictation below into the headings listed. Rules:
+- Use only what the dictation states. Do not add, infer or correct findings, doses, drugs or diagnoses.
+- If nothing was said for a heading, write the heading with nothing after it.
+- Keep the physician's abbreviations and generic drug names. Plain text only, no bullets or markdown.
+- Do not output any patient name, address or contact detail; write [name] if one appears.
+- Write follow-up as an interval ("in 2 weeks") or a full date (YYYY-MM-DD).
+
+Headings, in this order, each at the start of a line:
+CC:
+HPI:
+PMH:
+PE:
+Results:
+Dx:
+Tx:
+Plans:
+Follow-up:
+
+Patient context (de-identified): ${who || 'not given'}
+
+Dictation:
+${text}`;
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let speech = null, speechOK = false;
 
 /* ---------- print documents ---------- */
 function letterhead() {
@@ -643,10 +784,11 @@ function docHTML(r) {
     <p><b>TO WHOM IT MAY CONCERN:</b></p><p class="pre" style="line-height:1.7;text-align:justify">${esc(r.body || certText(r, p))}</p>${sigBlock(false)}</div>`;
   }
   if (r.type === 'encounter') {
+    const n = normEnc(r);
     const v = [r.bp && 'BP ' + r.bp + ' mmHg', r.hr && 'HR ' + r.hr + '/min', r.rr && 'RR ' + r.rr + '/min', r.temp && 'T ' + r.temp + ' °C', r.spo2 && 'SpO₂ ' + r.spo2 + '%', r.wt && 'Wt ' + r.wt + ' kg', r.ht && 'Ht ' + r.ht + ' cm', bmi(+r.wt, +r.ht) && 'BMI ' + bmi(+r.wt, +r.ht).toFixed(1)].filter(Boolean).join(' · ');
-    const sec = (t, v) => v ? `<h2>${t}</h2><div class="pre">${esc(v)}</div>` : '';
+    const sec = (t, x) => x ? `<h2>${t}</h2><div class="pre">${esc(x)}</div>` : '';
     return `<div class="sheet">${letterhead()}<h1>CLINIC NOTE</h1>${ptBlock(p, r.date)}${p.allergies ? `<p><b>Allergies:</b> ${esc(p.allergies)}</p>` : ''}
-    ${sec('Chief complaint', r.cc)}${sec('Subjective', r.s)}${v ? `<h2>Vitals</h2><div>${esc(v)}</div>` : ''}${sec('Objective', r.o)}${sec('Assessment', r.a)}${sec('Plan', r.plan)}${r.fu ? `<p><b>Follow-up:</b> ${esc(fmtDate(r.fu))}</p>` : ''}${sigBlock(false)}</div>`;
+    ${sec('Chief complaint (CC)', n.cc)}${sec('History of present illness (HPI)', n.hpi)}${sec('Past medical history (PMH)', n.pmh)}${v ? `<h2>Vitals</h2><div>${esc(v)}</div>` : ''}${sec('Physical examination (PE)', n.pe)}${sec('Results', n.results)}${sec('Diagnosis (Dx)', n.dx)}${sec('Treatment (Tx)', n.tx)}${sec('Plans', n.plans)}${n.fuOn && n.fu ? `<p><b>Follow-up:</b> ${esc(fmtDate(n.fu))}</p>` : ''}${sigBlock(false)}</div>`;
   }
   if (r.type === 'preop') {
     const L = preopLogic(r), meds = arr(r.med_drug).map((d, i) => ({ d, i: arr(r.med_inst)[i] })).filter(x => x.d);
@@ -683,6 +825,7 @@ function route(parts, q) {
   if (a === 'patients') return ['patients', patientsView()];
   if (a === 'patient') return ['patients', b === 'new' ? patientForm() : c === 'edit' ? patientForm(b) : patientView(b)];
   if (REC_META[a]) return ['patients', recordView(a, b || 'new', q)];
+  if (a === 'print') return ['print', PADWB.html()];
   if (a === 'settings') return ['settings', settingsView()];
   return ['today', '<p>Page not found.</p>'];
 }
@@ -694,6 +837,7 @@ function render() {
   $('#app').innerHTML = shell(active, main);
   window.scrollTo(0, 0);
   const lf = $('form[data-live]'); if (lf) LIVE[lf.dataset.live]?.(lf);
+  if (active === 'print') PADWB.mount(new URLSearchParams(qs || '')).catch(e => { console.error(e); toast('Print page error: ' + e.message, 7000); });
 }
 
 /* ---------- event wiring ---------- */
@@ -710,9 +854,10 @@ const SUBMITS = {
   },
   async encounter(f, e) {
     const o = getForm(f), id = f.dataset.id || undefined;
-    const rec = await saveRec('encounter', { ...o, pid: f.dataset.pid }, id);
+    const fuOn = !!o.fuOn && !!o.fu;
+    const rec = await saveRec('encounter', { ...o, fuOn, fu: fuOn ? o.fu : '', pid: f.dataset.pid }, id);
     const aid = 'ap_' + rec.id, ex = S.rec.get(aid);
-    if (rec.fu) await saveRec('appt', { pid: rec.pid, date: rec.fu, time: ex?.time || '', reason: 'Follow-up', status: ex?.status || 'scheduled', deleted: false }, aid);
+    if (fuOn) await saveRec('appt', { pid: rec.pid, date: rec.fu, time: ex?.time || '', reason: 'Follow-up', status: ex?.status || 'scheduled', deleted: false }, aid);
     else if (ex && !ex.deleted) await saveRec('appt', { deleted: true }, aid);
     await after(f, rec, e, '#/patient/' + rec.pid);
   },
@@ -805,6 +950,47 @@ const ACTIONS = {
     const f = el.closest('form'), o = getForm(f);
     f.elements.body.value = certText({ ...o, body: '' }, S.rec.get(f.dataset.pid));
   },
+  'fu-chip': el => {
+    const f = el.closest('form');
+    f.elements.fuOn.checked = true; LIVE.encounter(f);
+    f.elements.fu.value = addDays(f.elements.date.value || today(), +el.dataset.d);
+  },
+  'dict-fill': el => applyDictation(el.closest('form')),
+  'dict-clear': () => { $('#dict-text').value = ''; },
+  'dict-ai': el => {
+    const f = el.closest('form'), text = $('#dict-text').value.trim();
+    if (!text) { toast('Type or dictate the encounter into the Dictation box first.'); return; }
+    const p = S.rec.get(f.dataset.pid), a = age(p?.dob, f.elements.date.value).replace('y', '');
+    const who = [a && a + '-year-old', p?.sex === 'F' ? 'female' : p?.sex === 'M' ? 'male' : ''].filter(Boolean).join(' ');
+    dialog(`<h2 style="margin-top:0">AI prompt</h2>
+    <p class="warnbox sm">Pasting this into an AI service sends the text outside this app. The prompt carries age and sex only, but your dictation may contain names or numbers: remove them first, and use only a service you are allowed to use for patient information (RA 10173).</p>
+    <ol class="sm" style="padding-left:20px"><li>Copy the prompt and paste it into your AI chat.</li><li>Copy the reply, paste it into the Dictation box (replace what is there) and tap <b>Fill boxes</b>.</li><li>Read every box before saving. AI can misstate findings.</li></ol>
+    <textarea id="ai-prompt" rows="9" readonly>${esc(aiPrompt(who, text))}</textarea>
+    <div class="row" style="margin-top:10px"><button class="btn primary" data-act="copy-prompt">Copy prompt</button><button class="btn" data-act="close-dlg">Close</button></div>`);
+  },
+  'copy-prompt': async () => {
+    const t = $('#ai-prompt');
+    try { await navigator.clipboard.writeText(t.value); toast('Prompt copied.'); }
+    catch { t.focus(); t.select(); toast('Select all and copy it manually.'); }
+  },
+  'dict-mic': () => {
+    if (speech) { speech.stop(); return; }
+    if (!SR) { toast('Speech recognition is not available in this browser. Use the mic key on your keyboard instead.', 7000); return; }
+    if (!speechOK) {
+      confirmDlg('The browser microphone sends audio to the browser vendor (Apple or Google) to be transcribed. It is not offline and is outside this app’s encryption. Do not say the patient’s name. Continue?', 'Use mic', () => { speechOK = true; ACTIONS['dict-mic'](); }, false);
+      return;
+    }
+    const ta = $('#dict-text'), btn = $('#dict-mic'), r = new SR();
+    r.lang = $('#dict-lang').value; r.continuous = true; r.interimResults = false;
+    r.onresult = ev => {
+      if (!ta.isConnected) { r.stop(); return; }
+      for (let i = ev.resultIndex; i < ev.results.length; i++) if (ev.results[i].isFinal) ta.value += (ta.value && !/\s$/.test(ta.value) ? ' ' : '') + ev.results[i][0].transcript.trim();
+    };
+    r.onerror = ev => toast('Mic error: ' + ev.error + (ev.error === 'not-allowed' ? ' (allow microphone access for this site)' : ''), 7000);
+    r.onend = () => { speech = null; const b = $('#dict-mic'); if (b) b.textContent = '🎤 Start mic'; };
+    speech = r; btn.textContent = '■ Stop mic';
+    try { r.start(); } catch (e) { speech = null; btn.textContent = '🎤 Start mic'; toast('Could not start the mic: ' + e.message, 6000); }
+  },
   wipe: () => {
     dialog(`<h2 style="margin-top:0">Erase all data on this device</h2><p class="sm">This deletes every record, the letterhead and the backup passphrase from THIS device. Backup files you saved elsewhere are not touched. Type <b>ERASE</b> to confirm.</p>
     <form data-submit="wipe" class="fgrid"><input name="w" autocomplete="off"><div class="row"><button class="btn danger" type="submit">Erase</button><button class="btn" type="button" data-act="close-dlg">Cancel</button></div></form>`);
@@ -822,6 +1008,7 @@ const LIVE = {
   encounter(f) {
     const o = getForm(f), b = bmi(+o.wt, +o.ht);
     $('#bmi-out').textContent = b ? `BMI ${b.toFixed(1)} kg/m²` : 'BMI: enter weight and height';
+    const on = f.elements.fuOn.checked; f.elements.fu.disabled = !on; f.elements.fu.required = on; // date is only active when ticked
   },
   preop(f, e) {
     if (e?.target?.name === 'creat' && f.elements.creat.value !== '') f.elements.r_cr.checked = +f.elements.creat.value > 2.0;
