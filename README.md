@@ -1,8 +1,28 @@
-# Clinic EMR v0.3.0 (private-practice PWA)
+# Clinic EMR v0.5.1
+
+- Medications written under Tx: / Rx: / Plan: in a visit (Others box) are listed on the Print page (home medications and allergy lines are skipped; edit the list) and written into the Mercado Clinic Pad Rx lines by From EMR. Dx lines go to the Pad certificate and referral.
+
+# Clinic EMR v0.5.0
+
+What changed from 0.4:
+- **Mercado Clinic Pad is the Rx / certificate / referral issuer.** Print page → "Open in Mercado Clinic Pad ↗" copies a patient block (name, age, sex, address, Dx, follow-up, allergies) and opens the Pad. In the Pad tap **From EMR** and paste. Details pass through the clipboard only; the Pad stores none.
+- The built-in print is now an offline fallback. Its certificates are numbered 2026-E0001... (device code defaults to E) so they never clash with the Pad's plain numbers (2026-0015...).
+- **Claude connection (optional).** Settings → Claude connection: paste an Anthropic API key (console.anthropic.com; billed separately from claude.ai). The key stays on the device (never in backups). In a visit: Dictate → AI analysis → edit prompt → tick "I removed names and identifiers" → Ask Claude → "Use reply: Fill boxes". CSP allows only self + api.anthropic.com.
+- Settings page phone-width overflow fixed.
+
+Hosting: replace all files on GitHub Pages (new file: claude.js), then fully close and reopen the Home Screen app.
+
+# Clinic EMR v0.4.0 (private-practice PWA)
 
 Data stays in the browser (IndexedDB). No network calls (CSP: connect-src 'self'). Backups are AES-256-GCM encrypted in-app.
 
-## What's new in v0.3.0: Print workbench (the Mercado Clinic Pad, inside the EMR)
+## What's new in v0.4.0: visit note, previous-visit summary, AI hand-off
+- Visit boxes: CC, HPI, PMH, Others, PE, Ancillary & Laboratory, Dx (+ follow-up tick/date). Older Tx / Plans text is folded into Others.
+- Previous visits: panel + option (on by default) that adds a local summary of past consultations to Others on each new visit. AI-labelled text is never carried forward.
+- AI analysis...: builds a de-identified prompt (differential diagnosis, past-consultation summary, or structuring a dictation) to copy or open in Claude / Gemini; paste the reply back and Fill boxes (DDx -> Dx, labelled AI; cannot-miss / workup / gaps -> Others, labelled AI). Nothing is sent by the app. Siri/keyboard dictation works in every box.
+- Save -> Rx / Cert / Referral: opens Print prefilled from that visit (working Dx only). Link to the standalone Mercado Clinic Pad on the Print page.
+
+## v0.3.0: Print workbench (the Mercado Clinic Pad, inside the EMR)
 Print tab (or "Rx / Cert / Referral" on a patient): tick Prescription / Medical Certificate / Referral, pick the patient (or leave blank for a walk-in),
 type on the A5 pads, tap Save PDF -> one A5 PDF of the ticked pages. Name, age, sex, address and date are typed once.
 - Rx: brand/generic search from your formulary, `od/bid/tid/hs/14d` shortcuts, "Type the whole plan", usual-medication tiles, follow-up chips, allergy text check.

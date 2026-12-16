@@ -5,7 +5,7 @@
      they leave the app, then handed to the OS share sheet (Save to Files -> iCloud Drive) or downloaded.
    - Import merges per record (newest updatedAt wins) or replaces everything. */
 
-const VERSION = '0.3.0', SCHEMA = 1, KDF_ITER = 600000, MAGIC = 'EMRBAK';
+const VERSION = '0.5.1', SCHEMA = 1, KDF_ITER = 600000, MAGIC = 'EMRBAK';
 const TYPES = ['patient', 'encounter', 'preop', 'rx', 'cert', 'appt'];
 
 /* ---------- helpers ---------- */
@@ -368,7 +368,7 @@ function patientView(id) {
   ${p.address ? `<div class="sm mut">${esc(p.address)}</div>` : ''}
   <div style="margin-top:6px">${p.allergies ? `<span class="allergy">Allergies: ${esc(p.allergies)}</span>` : '<span class="mut sm">No allergies recorded</span>'}</div>
   ${blk('Comorbidities', p.comorbid)}${blk('Current medications', p.meds)}${blk('Notes', p.notes)}</div>
-  <div class="row" style="margin-bottom:12px"><a class="btn primary" href="#/encounter/new?p=${id}">+ Visit</a><a class="btn" href="#/preop/new?p=${id}">+ Preop</a><a class="btn" href="#/print?p=${id}">⎙ Rx / Cert / Referral</a><a class="btn" href="#/appt/new?p=${id}">+ Appt</a></div>
+  <div class="row" style="margin-bottom:12px"><a class="btn primary" href="#/encounter/new?p=${id}">+ Visit</a><a class="btn" href="#/preop/new?p=${id}">+ Preop</a><a class="btn" href="#/print?p=${id}">⎙ Mercado Clinic Pad / Print</a><a class="btn" href="#/appt/new?p=${id}">+ Appt</a></div>
   <h2>Timeline</h2><div class="card">${rows || '<p class="mut" style="margin:.3rem 0">No records yet.</p>'}</div>`;
 }
 
@@ -379,24 +379,50 @@ function normEnc(r) {
   const legacy = ['hpi', 'pmh', 'pe', 'results', 'dx', 'tx', 'plans'].every(k => r[k] === undefined);
   const n = legacy ? { ...r, hpi: r.s || '', pe: r.o || '', dx: r.a || '', plans: r.plan || '' } : { ...r };
   n.fuOn = r.fuOn !== undefined ? !!r.fuOn : !!r.fu;
+  // v0.4 boxes: CC, HPI, PMH, Others, PE, Ancillary & Laboratory (field name "results"), Dx. Older Tx / Plans text is folded into Others.
+  n.others = r.others !== undefined ? r.others : [n.tx && 'Treatment: ' + n.tx, n.plans && 'Plans: ' + n.plans].filter(Boolean).join('\n');
   return n;
 }
+/* ---------- summary of previous consultations (local, deterministic; no AI) ---------- */
+const PREV_RE = /Previous visits \(auto-summary\):[\s\S]*?(\n\n|$)/;
+const stripPrev = t => String(t || '').replace(PREV_RE, '').trim();
+// AI-labelled text (differential, analysis, AI summary) is never carried into a later visit's summary: it is unverified suggestion, not history.
+const stripAI = t => String(t || '').replace(/AI analysis \(verify before relying\):[\s\S]*?(\n\s*\n|$)/g, '').replace(/Summary \(AI, verify\):[^\n]*(\n|$)/g, '').replace(/Differential \(AI-suggested, verify\):[\s\S]*?(\n\s*\n|$)/g, '').trim();
+const prevBlock = t => `Previous visits (auto-summary):\n${t}\n\n`;
+function prevSummary(pid, date, exceptId, max = 4, full = false) {
+  const vis = forPatient(pid).filter(r => r.type === 'encounter' && r.id !== exceptId && (r.date || '') <= (date || today())).sort(byDateDesc);
+  if (!vis.length) return '';
+  const cut = (s, k) => stripAI(stripPrev(s)).replace(/\s+/g, ' ').slice(0, k);
+  const one = (r, deep) => {
+    const n = normEnc(r), v = [r.bp && 'BP ' + r.bp, r.hr && 'HR ' + r.hr, r.wt && 'Wt ' + r.wt + ' kg'].filter(Boolean).join(', ');
+    return `${fmtDate(r.date)}: ` + [n.cc && 'CC ' + cut(n.cc, 120), deep && n.hpi && 'HPI ' + cut(n.hpi, 220), deep && v && 'Vitals ' + v, n.dx && 'Dx ' + cut(n.dx, 160), deep && n.results && 'Ancillary/Lab ' + cut(n.results, 200), deep && n.others && 'Others ' + cut(n.others, 200), n.fuOn && n.fu && 'Follow-up ' + fmtDate(n.fu)].filter(Boolean).join('; ');
+  };
+  return vis.slice(0, max).map((r, i) => (i === 0 ? 'Last visit — ' : 'Earlier — ') + one(r, full || i === 0)).join('\n');
+}
 function encounterForm(r, p) {
-  const n = normEnc(r);
-  if (!r.id && !n.pmh && p.comorbid) n.pmh = p.comorbid; // prefilled from the patient record; edit freely
+  const n = normEnc(r), dt = r.date || today();
+  if (!r.id) {
+    if (!n.pmh && p.comorbid) n.pmh = p.comorbid; // prefilled from the patient record; edit freely
+    if (S.settings.autoPrev !== false) { const ps = prevSummary(p.id, dt, ''); if (ps) n.others = prevBlock(ps) + (n.others || ''); }
+  }
+  const prev = prevSummary(p.id, dt, r.id || '');
   const box = (label, name, rows) => fld(label, name, n[name], { area: 1, rows });
   const chip = (d, t) => `<button type="button" class="btn sm" data-act="fu-chip" data-d="${d}">${t}</button>`;
   return `<h1>${r.id ? 'Visit' : 'New visit'}</h1>${ptBar(p)}
   <form data-submit="encounter" data-live="encounter" data-id="${r.id || ''}" data-pid="${p.id}" class="fgrid">
-    <div class="grid">${fld('Date', 'date', r.date || today(), { type: 'date', req: 1 })}${sel('Type', 'etype', r.etype || 'Clinic visit', ['Clinic visit', 'Follow-up', 'Preop evaluation', 'Teleconsult'])}</div>
+    <div class="grid">${fld('Date', 'date', dt, { type: 'date', req: 1 })}${sel('Type', 'etype', r.etype || 'Clinic visit', ['Clinic visit', 'Follow-up', 'Preop evaluation', 'Teleconsult'])}</div>
+    <details class="dict"><summary class="btn">⮌ Previous visits</summary>
+      ${prev ? `<pre class="pre sm" id="prev-text" style="margin:8px 0">${esc(prev)}</pre><div class="row"><button type="button" class="btn sm" data-act="prev-insert">Insert summary into Others</button></div>` : '<p class="sm mut">No earlier visits for this patient.</p>'}
+      <label class="chk"><input type="checkbox" data-prevauto${S.settings.autoPrev !== false ? ' checked' : ''}><span>Add this summary to Others automatically on every new visit</span></label>
+    </details>
     <details class="dict"><summary class="btn">🎤 Dictate / AI assist</summary>
-      <p class="sm mut">Dictate or paste text that starts each part with its heading, e.g. “chief complaint … history of present illness … past medical history … physical exam … results: … diagnosis: … treatment: … plan: … follow up in 2 weeks”, then tap <b>Fill boxes</b>. Splitting happens on this device. You can also use your keyboard’s own mic key inside any box.</p>
+      <p class="sm mut">Dictate or paste text that starts each part with its heading, e.g. “chief complaint … history of present illness … past medical history … others … physical exam … ancillary and laboratory … diagnosis …, follow up in 2 weeks”, then tap <b>Fill boxes</b>. Splitting happens on this device. Your keyboard’s mic key (Siri dictation on iPhone/iPad/Mac) works inside any box. <b>AI analysis…</b> prepares a de-identified prompt for Claude or Gemini (differential diagnosis, summary, structuring); nothing leaves this app until you copy or open it.</p>
       <textarea id="dict-text" rows="5" placeholder="Dictation or AI reply goes here"></textarea>
       <div class="row" style="margin-top:8px">
         <select id="dict-lang" style="width:auto"><option value="en-US">English (US)</option><option value="en-PH">English (PH)</option><option value="fil-PH">Filipino</option></select>
         <button type="button" class="btn sm" id="dict-mic" data-act="dict-mic">🎤 Start mic</button>
         <button type="button" class="btn sm primary" data-act="dict-fill">Fill boxes</button>
-        <button type="button" class="btn sm" data-act="dict-ai">Copy AI prompt…</button>
+        <button type="button" class="btn sm" data-act="dict-ai">AI analysis…</button>
         <button type="button" class="btn sm" data-act="dict-clear">Clear</button>
       </div>
       <label class="chk"><input type="checkbox" id="dict-replace"><span>Replace existing text in the boxes it fills (otherwise it is added below)</span></label>
@@ -404,22 +430,21 @@ function encounterForm(r, p) {
     ${box('Chief complaint (CC)', 'cc', 2)}
     ${box('History of present illness (HPI)', 'hpi', 5)}
     ${box('Past medical history (PMH)', 'pmh', 3)}
+    ${box('Others (medications, allergies, social/family history, review of systems, interval summary, plan notes)', 'others', 4)}
     <h3>Vitals</h3>
     <div class="grid">${fld('BP (mmHg)', 'bp', r.bp, { ph: '120/80' })}${fld('HR (/min)', 'hr', r.hr, { type: 'number', attrs: 'inputmode="numeric"' })}${fld('RR (/min)', 'rr', r.rr, { type: 'number', attrs: 'inputmode="numeric"' })}
     ${fld('Temp (°C)', 'temp', r.temp, { type: 'number', attrs: 'step="0.1" inputmode="decimal"' })}${fld('SpO₂ (%)', 'spo2', r.spo2, { type: 'number', attrs: 'inputmode="numeric"' })}
     ${fld('Weight (kg)', 'wt', r.wt, { type: 'number', attrs: 'step="0.1" inputmode="decimal"' })}${fld('Height (cm)', 'ht', r.ht, { type: 'number', attrs: 'step="0.1" inputmode="decimal"' })}</div>
     <div class="live sm" id="bmi-out"></div>
     ${box('Physical examination (PE)', 'pe', 5)}
-    ${box('Results (labs, imaging, ECG)', 'results', 3)}
+    ${box('Ancillary & Laboratory (labs, imaging, ECG)', 'results', 3)}
     ${box('Diagnosis (Dx)', 'dx', 3)}
-    ${box('Treatment (Tx)', 'tx', 4)}
-    ${box('Plans', 'plans', 4)}
     <div class="card fubox">
       <label class="chk"><input type="checkbox" name="fuOn"${n.fuOn ? ' checked' : ''}><span><b>Follow-up</b> (tick to schedule; it is added to Today’s appointments)</span></label>
       <div class="row">${fld('Follow-up date', 'fu', n.fu, { type: 'date', attrs: n.fuOn ? '' : 'disabled' })}</div>
       <div class="row" style="margin-top:8px">${chip(7, '1 wk')}${chip(14, '2 wk')}${chip(30, '1 mo')}${chip(90, '3 mo')}</div>
     </div>
-    <div class="stickybar"><button class="btn primary" type="submit" value="save">Save</button><button class="btn" type="submit" value="print">Save &amp; print</button><a class="btn" href="#/patient/${p.id}">Cancel</a>
+    <div class="stickybar"><button class="btn primary" type="submit" value="save">Save</button><button class="btn" type="submit" value="pad">Save → Mercado Clinic Pad / Print</button><button class="btn" type="submit" value="print">Save &amp; print</button><a class="btn" href="#/patient/${p.id}">Cancel</a>
     ${r.id ? `<button class="btn danger" type="button" data-act="delete-rec" data-id="${r.id}">Delete</button>` : ''}</div>
   </form>`;
 }
@@ -643,6 +668,7 @@ function settingsView() {
       <div><button class="btn primary" type="submit">Save letterhead</button></div>
     </form></div>
   ${PADWB.settingsCard()}
+  ${window.CLAUDEAI ? CLAUDEAI.card() : ''}
   <div class="card"><h2 style="margin-top:0">This device</h2>
     <div class="sm">Version ${VERSION} · storage ${S.persisted === true ? 'marked persistent' : 'not guaranteed persistent (back up regularly)'} · device ${esc((S.deviceId || '').slice(0, 8))}<br>
     ${S.rec.size} records stored in this browser. On iPad/iPhone, install via Share ▸ Add to Home Screen so Safari does not evict the data.</div>
@@ -659,8 +685,12 @@ const DICT = (() => {
     hpi: [['history of present illness', 1], ['hpi', 0]],
     pmh: [['past medical history', 1], ['pmh', 0]],
     pe: [['physical examination', 1], ['physical exam', 1], ['pe', 0]],
-    results: [['laboratory results', 0], ['results', 0], ['result', 0], ['labs', 0]],
+    others: [['others', 0], ['other', 0]],
+    results: [['ancillary and laboratory', 1], ['ancillary & laboratory', 1], ['ancillary', 0], ['laboratory results', 0], ['laboratory', 0], ['results', 0], ['result', 0], ['labs', 0]],
     dx: [['diagnoses', 0], ['diagnosis', 0], ['impression', 0], ['assessment', 0], ['dx', 0]],
+    ddx: [['differential diagnosis', 1], ['differentials', 0], ['differential', 0], ['ddx', 0]],
+    ai: [['cannot-miss', 0], ['cannot miss', 0], ['work-up', 0], ['workup', 0], ['gaps', 0]],
+    summary: [['summary', 0]],
     tx: [['treatment', 0], ['tx', 0]],
     plans: [['plans', 0], ['plan', 0]],
     fu: [['follow-up', 0], ['follow up', 0], ['followup', 0], ['f/u', 0]],
@@ -676,7 +706,7 @@ function parseDictation(text) {
   while ((m = re.exec(text))) {
     const d = DICT.map[m[1].toLowerCase().replace(/\s+/g, ' ')]; if (!d) continue;
     const before = text.slice(0, m.index).replace(/[ \t]+$/, ''), colon = text.slice(m.index + m[0].length).match(/^\s*:/);
-    if (d.strong || colon || before === '' || /[\n.;!?]$/.test(before)) marks.push({ k: d.k, start: m.index, end: m.index + m[0].length + (colon ? colon[0].length : 0) });
+    if (d.strong || colon || before === '' || /[\n.;!?]$/.test(before)) marks.push({ k: d.k, label: m[1], start: m.index, end: m.index + m[0].length + (colon ? colon[0].length : 0) });
   }
   const fields = {}, lead = marks.length ? text.slice(0, marks[0].start).trim() : text.trim();
   marks.forEach((mk, i) => {
@@ -684,6 +714,7 @@ function parseDictation(text) {
     seg = seg.replace(/^[\s:,\-–—]+/, '').replace(/[\s,;:\-–—]+$/, '').trim();
     if (!seg) return;
     seg = seg[0].toUpperCase() + seg.slice(1);
+    if (mk.k === 'ai') { (fields.ai = fields.ai || []).push(mk.label[0].toUpperCase() + mk.label.slice(1).toLowerCase().replace(/\s+/g, ' ') + ': ' + seg); return; }
     fields[mk.k] = fields[mk.k] ? fields[mk.k] + '\n' + seg : seg;
   });
   return { fields, lead, found: marks.length };
@@ -713,7 +744,7 @@ function applyDictation(f) {
   const text = $('#dict-text').value;
   if (!text.trim()) { toast('Nothing to fill: dictate or paste text first.'); return; }
   const { fields, lead, found } = parseDictation(text);
-  if (!found) { toast('No headings found. Start each part with: chief complaint, history of present illness, past medical history, physical exam, results, diagnosis, treatment, plan, follow-up.', 8000); return; }
+  if (!found) { toast('No headings found. Start each part with: chief complaint, history of present illness, past medical history, others, physical exam, ancillary and laboratory, diagnosis, follow-up.', 8000); return; }
   if (lead) fields.hpi = fields.hpi ? lead + '\n' + fields.hpi : lead;
   const replace = $('#dict-replace').checked, filled = [];
   const put = (name, val) => {
@@ -721,13 +752,17 @@ function applyDictation(f) {
     el.value = (replace || !el.value.trim()) ? val : el.value.replace(/\s+$/, '') + '\n' + val;
     if (!filled.includes(name)) filled.push(name);
   };
-  for (const k of ['cc', 'hpi', 'pmh', 'pe', 'results', 'dx', 'tx', 'plans']) if (fields[k]) put(k, fields[k]);
+  // Tx / Plans / AI analysis / summary have no box of their own any more: they go into Others with a label.
+  const oth = [fields.others, fields.tx && 'Treatment: ' + fields.tx, fields.plans && 'Plans: ' + fields.plans, fields.summary && 'Summary (AI, verify): ' + fields.summary, fields.ai && 'AI analysis (verify before relying):\n' + fields.ai.join('\n')].filter(Boolean).join('\n');
+  if (oth) fields.others = oth; else delete fields.others;
+  if (fields.ddx) fields.dx = (fields.dx ? fields.dx + '\n' : '') + 'Differential (AI-suggested, verify):\n' + fields.ddx;
+  for (const k of ['cc', 'hpi', 'pmh', 'others', 'pe', 'results', 'dx']) if (fields[k]) put(k, fields[k]);
   let note = '';
   if (fields.fu) {
     const d = parseFollowUp(fields.fu, f.elements.date.value || today());
     f.elements.fuOn.checked = true;
     if (d) f.elements.fu.value = d;
-    else { put('plans', 'Follow-up: ' + fields.fu); note = ' Follow-up ticked, but no date could be read: set it.'; }
+    else { put('others', 'Follow-up: ' + fields.fu); note = ' Follow-up ticked, but no date could be read: set it.'; }
   }
   LIVE.encounter(f);
   toast(`Filled ${filled.length} box${filled.length === 1 ? '' : 'es'}${fields.fu ? ' + follow-up' : ''}.${lead ? ' Text before the first heading was added to HPI.' : ''}${note} Check each box before saving.`, 7000);
@@ -743,17 +778,31 @@ Headings, in this order, each at the start of a line:
 CC:
 HPI:
 PMH:
+Others:
 PE:
-Results:
+Ancillary and laboratory:
 Dx:
-Tx:
-Plans:
 Follow-up:
 
 Patient context (de-identified): ${who || 'not given'}
 
 Dictation:
 ${text}`;
+const AI_MODES = { ddx: 'Differential diagnosis and analysis of this encounter', summary: 'Summary of past consultations', structure: 'Structure my dictation into the boxes' };
+function aiBuild(mode, o, p) {
+  const a = age(p?.dob, o.date).replace('y', ''), who = [a && a + '-year-old', p?.sex === 'F' ? 'female' : p?.sex === 'M' ? 'male' : ''].filter(Boolean).join(' ') || 'not given';
+  if (mode === 'structure') return aiPrompt(who, o._dict || '');
+  const v = [o.bp && 'BP ' + o.bp + ' mmHg', o.hr && 'HR ' + o.hr + '/min', o.rr && 'RR ' + o.rr + '/min', o.temp && 'T ' + o.temp + ' °C', o.spo2 && 'SpO2 ' + o.spo2 + '%', o.wt && 'Wt ' + o.wt + ' kg', o.ht && 'Ht ' + o.ht + ' cm'].filter(Boolean).join(', ');
+  const rules = `Rules: use only the data stated; do not invent findings, doses or results; say what is missing. Write "unverified" for any guideline, statistic or citation you are not certain of, and name a guideline with its year only when sure. Use conventional units with SI in parentheses. Note when a test or drug is likely unavailable in a Philippine public hospital. Do not output any patient name or contact detail. Plain text, no markdown. This is decision support for the treating physician, who makes the final call.`;
+  if (mode === 'summary') {
+    const hist = prevSummary(p?.id, o.date, '', 8, true);
+    return `You are assisting an Internal Medicine physician. Write a concise interval summary of this patient's past consultations for use at the next visit: active problem list, trend in vitals and results, treatments tried and response, unresolved issues, items due at follow-up. ${rules}\n\nOutput one heading at the start of a line:\nSummary:\n\nPatient context (de-identified): ${who}\n\nPast consultations (newest first):\n${hist || '(none recorded)'}`;
+  }
+  const blk = [['CC', o.cc], ['HPI', o.hpi], ['PMH', o.pmh], ['Others', stripPrev(o.others)], ['Vitals', v], ['PE', o.pe], ['Ancillary & Laboratory', o.results], ['Working Dx', o.dx]].filter(([, x]) => x && String(x).trim()).map(([k, x]) => `${k}: ${String(x).trim()}`).join('\n');
+  const prior = prevSummary(p?.id, o.date, o.id || '', 4);
+  return `You are assisting an Internal Medicine physician (Philippines; resource-limited public hospital and private clinic). Analyze the de-identified encounter below. ${rules}\n\nOutput these headings, each at the start of a line, in this order:\nDDx: ranked most to least likely; one line each giving the findings for and against\nCannot-miss: dangerous diagnoses to exclude, and why\nWorkup: next tests or steps in priority order\nGaps: history, exam or data that would discriminate between the leading diagnoses\n\nPatient context (de-identified): ${who}\n\nEncounter:\n${blk || '(nothing entered yet)'}${prior ? '\n\nPrevious visits:\n' + prior : ''}`;
+}
+let aiCtx = null;
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let speech = null, speechOK = false;
 
@@ -788,7 +837,7 @@ function docHTML(r) {
     const v = [r.bp && 'BP ' + r.bp + ' mmHg', r.hr && 'HR ' + r.hr + '/min', r.rr && 'RR ' + r.rr + '/min', r.temp && 'T ' + r.temp + ' °C', r.spo2 && 'SpO₂ ' + r.spo2 + '%', r.wt && 'Wt ' + r.wt + ' kg', r.ht && 'Ht ' + r.ht + ' cm', bmi(+r.wt, +r.ht) && 'BMI ' + bmi(+r.wt, +r.ht).toFixed(1)].filter(Boolean).join(' · ');
     const sec = (t, x) => x ? `<h2>${t}</h2><div class="pre">${esc(x)}</div>` : '';
     return `<div class="sheet">${letterhead()}<h1>CLINIC NOTE</h1>${ptBlock(p, r.date)}${p.allergies ? `<p><b>Allergies:</b> ${esc(p.allergies)}</p>` : ''}
-    ${sec('Chief complaint (CC)', n.cc)}${sec('History of present illness (HPI)', n.hpi)}${sec('Past medical history (PMH)', n.pmh)}${v ? `<h2>Vitals</h2><div>${esc(v)}</div>` : ''}${sec('Physical examination (PE)', n.pe)}${sec('Results', n.results)}${sec('Diagnosis (Dx)', n.dx)}${sec('Treatment (Tx)', n.tx)}${sec('Plans', n.plans)}${n.fuOn && n.fu ? `<p><b>Follow-up:</b> ${esc(fmtDate(n.fu))}</p>` : ''}${sigBlock(false)}</div>`;
+    ${sec('Chief complaint (CC)', n.cc)}${sec('History of present illness (HPI)', n.hpi)}${sec('Past medical history (PMH)', n.pmh)}${sec('Others', n.others)}${v ? `<h2>Vitals</h2><div>${esc(v)}</div>` : ''}${sec('Physical examination (PE)', n.pe)}${sec('Ancillary &amp; Laboratory', n.results)}${sec('Diagnosis (Dx)', n.dx)}${n.fuOn && n.fu ? `<p><b>Follow-up:</b> ${esc(fmtDate(n.fu))}</p>` : ''}${sigBlock(false)}</div>`;
   }
   if (r.type === 'preop') {
     const L = preopLogic(r), meds = arr(r.med_drug).map((d, i) => ({ d, i: arr(r.med_inst)[i] })).filter(x => x.d);
@@ -843,7 +892,8 @@ function render() {
 /* ---------- event wiring ---------- */
 const after = async (f, rec, e, backHash) => {
   const mode = e.submitter?.value;
-  if (mode === 'print') { location.hash = `#/${rec.type}/${rec.id}`; setTimeout(() => doPrint(docHTML(rec)), 120); toast('Saved'); }
+  if (mode === 'pad') { location.hash = `#/print?p=${rec.pid}&enc=${rec.id}`; toast('Saved. Tap “Open in Mercado Clinic Pad” (or use the built-in print) with this visit’s Dx.'); }
+  else if (mode === 'print') { location.hash = `#/${rec.type}/${rec.id}`; setTimeout(() => doPrint(docHTML(rec)), 120); toast('Saved'); }
   else { location.hash = backHash; toast('Saved'); }
 };
 const SUBMITS = {
@@ -855,7 +905,7 @@ const SUBMITS = {
   async encounter(f, e) {
     const o = getForm(f), id = f.dataset.id || undefined;
     const fuOn = !!o.fuOn && !!o.fu;
-    const rec = await saveRec('encounter', { ...o, fuOn, fu: fuOn ? o.fu : '', pid: f.dataset.pid }, id);
+    const rec = await saveRec('encounter', { ...o, fuOn, fu: fuOn ? o.fu : '', tx: '', plans: '', pid: f.dataset.pid }, id);   // Tx / Plans now live inside Others
     const aid = 'ap_' + rec.id, ex = S.rec.get(aid);
     if (fuOn) await saveRec('appt', { pid: rec.pid, date: rec.fu, time: ex?.time || '', reason: 'Follow-up', status: ex?.status || 'scheduled', deleted: false }, aid);
     else if (ex && !ex.deleted) await saveRec('appt', { deleted: true }, aid);
@@ -958,15 +1008,26 @@ const ACTIONS = {
   'dict-fill': el => applyDictation(el.closest('form')),
   'dict-clear': () => { $('#dict-text').value = ''; },
   'dict-ai': el => {
-    const f = el.closest('form'), text = $('#dict-text').value.trim();
-    if (!text) { toast('Type or dictate the encounter into the Dictation box first.'); return; }
-    const p = S.rec.get(f.dataset.pid), a = age(p?.dob, f.elements.date.value).replace('y', '');
-    const who = [a && a + '-year-old', p?.sex === 'F' ? 'female' : p?.sex === 'M' ? 'male' : ''].filter(Boolean).join(' ');
-    dialog(`<h2 style="margin-top:0">AI prompt</h2>
-    <p class="warnbox sm">Pasting this into an AI service sends the text outside this app. The prompt carries age and sex only, but your dictation may contain names or numbers: remove them first, and use only a service you are allowed to use for patient information (RA 10173).</p>
-    <ol class="sm" style="padding-left:20px"><li>Copy the prompt and paste it into your AI chat.</li><li>Copy the reply, paste it into the Dictation box (replace what is there) and tap <b>Fill boxes</b>.</li><li>Read every box before saving. AI can misstate findings.</li></ol>
-    <textarea id="ai-prompt" rows="9" readonly>${esc(aiPrompt(who, text))}</textarea>
-    <div class="row" style="margin-top:10px"><button class="btn primary" data-act="copy-prompt">Copy prompt</button><button class="btn" data-act="close-dlg">Close</button></div>`);
+    const f = el.closest('form'), o = { ...getForm(f), _dict: $('#dict-text').value.trim(), id: f.dataset.id };
+    aiCtx = { o, p: S.rec.get(f.dataset.pid) };
+    dialog(`<h2 style="margin-top:0">AI analysis</h2>
+    <p class="warnbox sm">Nothing is sent unless you tap <b>Ask Claude</b>. The prompt carries age and sex only, but the text in your boxes may contain names or numbers: edit them out first (the prompt below is editable), and use only a service you are allowed to use for patient information (RA 10173). AI can be wrong: the differential, workup and summary are suggestions to verify.</p>
+    <label class="f"><span>What do you want?</span><select id="ai-mode">${Object.entries(AI_MODES).map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</select></label>
+    <textarea id="ai-prompt" rows="9">${esc(aiBuild('ddx', aiCtx.o, aiCtx.p))}</textarea>
+    <div class="row" style="margin-top:10px"><button class="btn primary" data-act="copy-prompt">Copy prompt</button><button class="btn" data-act="ai-open" data-svc="claude">Open Claude ↗</button><button class="btn" data-act="ai-open" data-svc="gemini">Open Gemini ↗</button><button class="btn" data-act="close-dlg">Close</button></div>
+    ${window.CLAUDEAI ? CLAUDEAI.panel() : ''}
+    <ol class="sm" style="padding-left:20px"><li>Or open Claude or Gemini (the prompt is copied first; paste it if it does not fill in by itself).</li><li>Copy the reply, paste it into the Dictation box and tap <b>Fill boxes</b>: DDx goes to Dx, the rest to Others, labelled as AI.</li><li>Read every box before saving.</li></ol>`);
+  },
+  'ai-open': el => {
+    const t = $('#ai-prompt').value;
+    navigator.clipboard?.writeText(t).catch(() => { });
+    const url = el.dataset.svc === 'claude' && t.length < 6000 ? 'https://claude.ai/new?q=' + encodeURIComponent(t) : el.dataset.svc === 'claude' ? 'https://claude.ai/new' : 'https://gemini.google.com/app';
+    window.open(url, '_blank', 'noopener');
+    toast('Prompt copied. Paste it if the page opens empty.');
+  },
+  'prev-insert': el => {
+    const f = el.closest('form'), t = f.elements.others;
+    t.value = prevBlock($('#prev-text').textContent) + stripPrev(t.value);
   },
   'copy-prompt': async () => {
     const t = $('#ai-prompt');
@@ -1033,6 +1094,8 @@ document.addEventListener('submit', e => {
   const f = e.target.closest('form[data-live]');
   if (f && !(ev === 'input' && e.target.type === 'checkbox')) LIVE[f.dataset.live]?.(f, e);
   else if (f && e.target.type === 'checkbox') LIVE[f.dataset.live]?.(f, e);
+  if (ev === 'change' && e.target.matches('[data-prevauto]')) saveSettings({ autoPrev: e.target.checked });
+  if (ev === 'change' && e.target.id === 'ai-mode' && aiCtx) $('#ai-prompt').value = aiBuild(e.target.value, { ...aiCtx.o, _dict: aiCtx.o._dict }, aiCtx.p);
   if (ev === 'input' && e.target.matches('[data-live-search]')) $('#plist').innerHTML = patientRows(e.target.value);
 }));
 $('#dlg').addEventListener('close', () => { $('#dlg').innerHTML = ''; });

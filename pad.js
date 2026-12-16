@@ -326,10 +326,10 @@ const picked = () => ['rx', 'cert', 'ref'].filter(k => pick[k]);
 
 /* ---- control numbers ---- */
 const CTL = /^(\d{4})-([A-Z]?)(\d{4,})$/;
-const devCode = () => (st.dev || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 1);
+const devCode = () => (st.dev || 'E').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 1) || 'E';   // default E: the Pad issues the plain numbers (2026-0015...), the built-in certificate issues 2026-E0001... so they cannot clash
 function nextControl() {
   const y = new Date().getFullYear(), code = devCode();
-  let m = (y === 2026 && !code) ? 14 : 0;            // 2026-0001..0014 were issued in the earlier Clinic Forms tool
+  let m = 0;
   const see = c => { const x = CTL.exec(c || ''); if (x && +x[1] === y && x[2] === code) m = Math.max(m, +x[3]); };
   for (const r of S.rec.values()) if (r.type === 'cert') see(r.ctl);     // includes deleted records: numbers are never reused
   reserved.forEach(see);
@@ -634,7 +634,7 @@ function html() {
   const pk = (k, t) => `<label class="pk"><input type="checkbox" data-pk="${k}"> ${t}</label>`;
   const seg = (m, t) => `<button type="button" class="segb" data-act="pw-mode" data-mode="${m}" aria-pressed="${(S.settings.mode || 'full') === m}">${t}</button>`;
   return `<div id="pw-root">
-  <div class="row sp"><h1>Print</h1><span class="mut sm">A5 · Rx, certificate, referral</span></div>
+  <div class="row sp"><h1>Print</h1><span class="mut sm">A5 · Rx, certificate, referral · <a href="https://claude.ai/artifact/KCZ6GVMRrdtcv3jzPD3CRD" target="_blank" rel="noopener">Mercado Clinic Pad ↗</a></span></div>
   <div class="card pstrip">
     <div class="row"><b>Print:</b>${pk('rx', 'Prescription')}${pk('cert', 'Medical Certificate')}${pk('ref', 'Referral')}</div>
     <div class="row" style="margin-top:10px">
@@ -647,7 +647,12 @@ function html() {
       <button class="btn primary" type="button" data-act="pw-save" style="margin-left:auto">Save PDF</button></div>
   </div>
   <div id="pw-alerts"></div>
-  <section id="pw-rx"><h2>Prescription</h2>
+  <div class="card" style="border-color:var(--pri)"><b>Mercado Clinic Pad</b> <span class="mut sm">your Rx pad: formulary, learned usage, lookups, certificate numbering</span>
+    <p class="sm mut" style="margin:6px 0 10px">Tap the button: the patient block is copied and the Pad opens. In the Pad tap <b>From EMR</b> and paste: name, age, sex, address, Dx and follow-up fill in. The details pass through your clipboard only; the Pad stores none of them.</p>
+    <label class="f" style="margin:0 0 10px"><span>Medications to write in the Pad (one per line, taken from lines under Tx / Rx / Plan in this visit; home medications are skipped. Check the list: it is what the Pad will write)</span><textarea id="pw-meds" rows="4" placeholder="e.g. Amlodipine 10 mg 1 tab OD x 30 days"></textarea></label>
+    <button class="btn primary" type="button" data-act="mcp-open">Open in Mercado Clinic Pad ↗</button></div>
+  <h2 style="margin-top:18px">Built-in print <span class="mut sm">(offline fallback with its own Rx pad; certificates here are numbered 2026-E0001…, separate from the Pad)</span></h2>
+  <section id="pw-rx"><h3>Prescription</h3>
     <div class="card" id="pw-tools">
       <div class="row sp"><b id="pw-linelabel">Line 1</b><button class="btn sm" type="button" data-act="pw-clearrow">Clear line</button></div>
       <p class="mut sm" id="pw-empty">Tap a numbered line on the pad and type a brand or generic name. Add <b>bid</b>, <b>tid</b>, <b>hs</b> or <b>14d</b> to set frequency and days in one go. Dose and amount are suggestions: check them for this patient.</p>
@@ -673,6 +678,35 @@ function html() {
   <p class="mut sm">Name, age, sex, address and date are typed once and shared by every page. Saved PDFs contain patient identifiers (RA 10173): keep them on your own device. The PDF file name carries no patient details. Generic names and doses come from your formulary list and are suggestions only; the physician verifies every line.</p>
   </div>`;
 }
+/* ================= hand-off to the Mercado Clinic Pad (real Pad: your formulary, learned usage, numbering) ================= */
+const MCP_URL = 'https://claude.ai/artifact/KCZ6GVMRrdtcv3jzPD3CRD';
+/* Medication lines found in the visit's Others/Treatment text. Heuristic, always shown for editing before sending.
+   A line counts when it sits under a Rx/Tx/Treatment/Medications/Plan heading, or carries a drug dose (mg, mcg, g, IU, mL, units; not mg/dL).
+   AI-labelled text and the previous-visit auto-summary are excluded: suggestions are never turned into a prescription by themselves. */
+function medLines(enc) {
+  if (!enc) return [];
+  const n = normEnc(enc), text = stripAI(stripPrev([n.others, n.tx && 'Tx: ' + n.tx].filter(Boolean).join('\n')));
+  const HEAD = /^(rx|tx|treatment|therapeutic|therapy|plans?|prescription|discharge meds|meds to prescribe)\s*:?\s*(.*)$/i, CURRENT = /\b(home|current|present|maintenance|previous|prior|past|regular|usual|outpatient|baseline|taking|takes|on |compliant|non-?compliant|not taking|stopped|discontinued|allerg)/i, DOSE = /\b\d+(?:[.,]\d+)?\s?(?:mg|mcg|µg|g|iu|ml|units?)\b(?!\s*\/\s*(?:dl|l)\b)/i, LAB = /\b(?:mg\/dl|mmol|mEq|creatinine|glucose|hba1c|sodium|potassium)\b/i;
+  const out = []; let inMed = false;
+  for (const raw of text.split('\n')) {
+    let l = raw.trim();
+    if (!l) { inMed = false; continue; }
+    if (!HEAD.test(l) && CURRENT.test(l)) { inMed = false; continue; }   // home / current medications and allergy lines are not new prescriptions
+    const h = HEAD.exec(l);
+    if (h) { inMed = true; l = h[2].trim(); if (!l) continue; }
+    else if (/^[A-Za-z][A-Za-z &/-]{1,30}:\s*$/.test(l)) { inMed = false; continue; }
+    l = l.replace(/^[-*•\d.)\s]+/, '').trim();
+    if (!l || l.length > 160) continue;
+    if (/^(advise|advised|monitor|repeat|refer|follow|diet|explain|counsel|continue monitoring|plan was)/i.test(l)) continue;
+    if ((inMed || DOSE.test(l)) && !LAB.test(l)) l.split(/\s*;\s*/).forEach(x => { x = x.trim(); if (x && (inMed || DOSE.test(x))) out.push(x); });
+  }
+  return [...new Set(out)].slice(0, NROWS);
+}
+const medLinesNow = () => { const t = document.getElementById('pw-meds'); return (t ? t.value : st.meds || '').split('\n').map(x => x.trim()).filter(Boolean).slice(0, NROWS); };
+function mcpText() {
+  const p = S.rec.get(st.pid), v = st.v;
+  return 'MCPEMR1\n' + JSON.stringify({ n: v.name || '', a: v.age || '', s: v.sex || '', ad: v.address || '', fu: v.follow || '', rx: medLinesNow(), dx: [v.diagnosis_1, v.diagnosis_2].filter(Boolean), al: p && p.allergies ? p.allergies : '' });
+}
 function showSections() {
   ['rx', 'cert', 'ref'].forEach(k => { const s = document.getElementById('pw-' + k); if (s) s.hidden = !pick[k]; });
   $$('#pw-root [data-pk]').forEach(i => { i.checked = !!pick[i.dataset.pk]; });
@@ -681,18 +715,19 @@ function showSections() {
   scaleSheets();
 }
 function resetState() {
-  st.v = {}; st.k = {}; st.rows = Array.from({ length: NROWS }, () => ({ m: null })); st.sel = 0; st.pid = ''; st.rxId = ''; st.certId = ''; st.refId = '';
+  st.v = {}; st.k = {}; st.rows = Array.from({ length: NROWS }, () => ({ m: null })); st.sel = 0; st.meds = ''; st.pid = ''; st.rxId = ''; st.certId = ''; st.refId = '';
   st.v.date = disp(new Date());
 }
-function initPatient(pid) {
+function initPatient(pid, encId) {
   resetState(); const p = S.rec.get(pid); if (!p) return; st.pid = pid;
   st.v.name = pfull(p); st.v.address = p.address || ''; st.v.age = ageY(p); st.v.sex = p.sex || '';
   st.k.male = p.sex === 'M'; st.k.female = p.sex === 'F';
-  const enc = forPatient(pid).filter(r => r.type === 'encounter').sort(byDateDesc)[0];
+  const enc = (encId && S.rec.get(encId)) || forPatient(pid).filter(r => r.type === 'encounter').sort(byDateDesc)[0];
   if (enc) {
-    const n = normEnc(enc), dx = lines(n.dx);
+    const n = normEnc(enc), dx = lines(n.dx).filter((x, i, a) => !a.slice(0, i + 1).some(y => /^differential/i.test(y)));   // working Dx only, not the AI differential
     if (dx[0]) st.v.diagnosis_1 = dx[0].slice(0, 120); if (dx[1]) st.v.diagnosis_2 = dx[1].slice(0, 120);
     if (enc.date) st.v.date_seen = disp(new Date(enc.date + 'T00:00'));
+    st.meds = medLines(enc).join('\n');
     if (n.fuOn && n.fu && n.fu >= today()) st.v.follow = disp(new Date(n.fu + 'T00:00'));
   }
 }
@@ -710,17 +745,18 @@ function findPatient(val) { return list('patient').find(p => `${pname(p)}${p.dob
 async function mount(q) {
   if (st.dev === null) { try { st.dev = (await idb.get('meta', 'devCode')) || ''; } catch { st.dev = ''; } }
   formulary();
-  const p = q.get('p'), from = q.get('from');
-  if (p && p !== st.pid) initPatient(p);
+  const p = q.get('p'), from = q.get('from'), enc = q.get('enc');
+  if (p && (p !== st.pid || (enc && enc !== st.enc))) { initPatient(p, enc); st.enc = enc || ''; }
   else if (!st.mounted) resetState();
-  if (from) { loadFrom(from); history.replaceState(null, '', '#/print' + (p ? '?p=' + p : '')); }
+  if (from || enc) { if (from) loadFrom(from); history.replaceState(null, '', '#/print' + (p ? '?p=' + p : '')); }
   st.mounted = true;
   const root = document.getElementById('pw-root'); if (!root) return;
   ['rx', 'cert', 'ref'].forEach(renderSheet);
   if (!st.v.control_no || !st.auto) refreshControl(); else setValue('control_no', st.v.control_no);
   fillPatientList();
+  const mt = document.getElementById('pw-meds'); if (mt) { mt.value = st.meds || ''; mt.addEventListener('input', () => { st.meds = mt.value; }); }
   const pt = document.getElementById('pw-pt'); if (st.pid) pt.value = pname(S.rec.get(st.pid)) + (S.rec.get(st.pid).dob ? ' · ' + age(S.rec.get(st.pid).dob) : '');
-  pt.addEventListener('change', () => { const x = findPatient(pt.value); if (x) { initPatient(x.id); remountSheets(); } else if (!pt.value.trim() && st.pid) { initPatient(''); remountSheets(); } });
+  pt.addEventListener('change', () => { const x = findPatient(pt.value); if (x) { initPatient(x.id); remountSheets(); const m = document.getElementById('pw-meds'); if (m) m.value = st.meds || ''; } else if (!pt.value.trim() && st.pid) { initPatient(''); remountSheets(); } });
   document.getElementById('pw-signer').value = String(st.signer);
   document.getElementById('pw-signer').addEventListener('change', e => { st.signer = +e.target.value; try { localStorage.setItem('emr:signer', String(st.signer)); } catch { } ['cert', 'ref'].forEach(renderSheet); });
   $$('#pw-root [data-pk]').forEach(i => i.addEventListener('change', () => { pick[i.dataset.pk] = i.checked; showSections(); }));
@@ -738,7 +774,13 @@ function remountSheets() {
 /* ================= actions ================= */
 Object.assign(ACTIONS, {
   'pw-save': () => savePdf(),
-  'pw-new': () => { resetState(); const pt = document.getElementById('pw-pt'); if (pt) pt.value = ''; remountSheets(); toast('Cleared. Nothing was saved.'); },
+  'mcp-open': () => {
+    const t = mcpText();
+    window.open(MCP_URL, '_blank', 'noopener');
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Patient block copied. In the Pad tap “From EMR” and paste.', 8000),
+      () => dialog(`<h2 style="margin-top:0">Copy this into the Pad</h2><p class="sm">Your browser blocked automatic copying. Select all, copy, then in the Pad tap <b>From EMR</b> and paste.</p><textarea id="mcp-manual" rows="6" readonly>${esc(t)}</textarea><div class="row" style="margin-top:10px"><button class="btn" data-act="close-dlg">Close</button></div>`));
+  },
+  'pw-new': () => { resetState(); const pt = document.getElementById('pw-pt'); if (pt) pt.value = ''; const mm = document.getElementById('pw-meds'); if (mm) mm.value = ''; remountSheets(); toast('Cleared. Nothing was saved.'); },
   'pw-mode': async el => { await saveSettings({ mode: el.dataset.mode }); $$('#pw-root [data-act=pw-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === el.dataset.mode))); toast(el.dataset.mode === 'stock' ? 'Pre-printed stock: only typed text is printed' : 'Full pad: letterhead and lines are printed'); },
   'pw-today': () => setValue('date', disp(new Date())),
   'pw-clearrow': () => clearRow(st.sel),
@@ -768,8 +810,8 @@ function settingsCard() {
   </form>
   <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
   <form data-submit="devcode" class="fgrid"><b>Certificate numbering on this device</b>
-    <p class="sm mut" style="margin:0">Leave the device code blank on your main device (numbers continue from 2026-0015). On any other device enter one letter (e.g. B), so its numbers read 2026-B0001 and never clash after a merge. Next number here: <b>${esc(nextControl())}</b></p>
-    <div class="grid">${fld('Device code (one letter)', 'code', st.dev || '')}</div><div><button class="btn" type="submit">Save device code</button></div></form></div>`;
+    <p class="sm mut" style="margin:0">Only for certificates made with the built-in print. The Mercado Clinic Pad issues the plain numbers (2026-0015…), so the built-in print defaults to letter E (2026-E0001…). If you use the built-in print on more than one device, give each its own letter so numbers never clash after a merge. Next number here: <b>${esc(nextControl())}</b></p>
+    <div class="grid">${fld('Device code (one letter, default E)', 'code', st.dev || '')}</div><div><button class="btn" type="submit">Save device code</button></div></form></div>`;
 }
 Object.assign(SUBMITS, {
   async padset(f) {
