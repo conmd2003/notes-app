@@ -5,7 +5,7 @@
      they leave the app, then handed to the OS share sheet (Save to Files -> iCloud Drive) or downloaded.
    - Import merges per record (newest updatedAt wins) or replaces everything. */
 
-const VERSION = '0.5.1', SCHEMA = 1, KDF_ITER = 600000, MAGIC = 'EMRBAK';
+const VERSION = '0.8.0', SCHEMA = 1, KDF_ITER = 600000, MAGIC = 'EMRBAK';
 const TYPES = ['patient', 'encounter', 'preop', 'rx', 'cert', 'appt'];
 
 /* ---------- helpers ---------- */
@@ -161,7 +161,7 @@ async function prepare() {
 function schedulePrepare() {
   clearTimeout(S.prepTimer);
   if (!S.vault?.key) return;
-  S.prepTimer = setTimeout(() => prepare().catch(() => { }), 1000);
+  S.prepTimer = setTimeout(() => prepare().then(autoFolderBackup).catch(() => { }), 1000);
 }
 function downloadFile(file) {
   const url = URL.createObjectURL(file), a = document.createElement('a');
@@ -169,12 +169,37 @@ function downloadFile(file) {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 async function markBackedUp(builtAt) { S.lastBackupAt = builtAt; await setMeta('lastBackupAt', builtAt); refreshBanner(); if (location.hash.startsWith('#/settings')) render(); }
+/* One-tap backup straight into a chosen folder (Chrome / Edge on Mac, Windows, Android). Safari and iOS do not allow this: they use the share sheet. */
+const FSA = typeof window.showDirectoryPicker === 'function';
+async function folderReady(prompt) {
+  const h = S.bkDir; if (!h) return false;
+  const o = { mode: 'readwrite' };
+  if ((await h.queryPermission(o)) === 'granted') return true;
+  return prompt && (await h.requestPermission(o)) === 'granted';
+}
+async function writeToFolder(file, builtAt) {
+  const h = S.bkDir, put = async (name) => { const fh = await h.getFileHandle(name, { create: true }), w = await fh.createWritable(); await w.write(file); await w.close(); };
+  await put('ClinicEMR_latest.emr.json');          // always the newest: import this one on another device
+  await put(`ClinicEMR_${ymd(new Date(builtAt))}.emr.json`);   // one dated copy per day
+}
+async function autoFolderBackup() {
+  if (!S.settings.autoFolder || !S.bkDir || !S.vault?.key || dirtyCount() === 0) return;
+  try {
+    if (!(await folderReady(false))) return;
+    const pb = S.prepared && S.prepared.v === S.ver ? S.prepared : await prepare();
+    await writeToFolder(pb.file, pb.builtAt); await markBackedUp(pb.builtAt);
+  } catch { }
+}
 async function doBackup(forceDownload = false) {
   if (!S.vault) { setupVaultDlg(() => toast('Passphrase set. Tap Back up now again.')); return; }
   if (!S.vault.key) { unlockDlg(() => doBackup(forceDownload)); return; }
   let pb = S.prepared && S.prepared.v === S.ver ? S.prepared : null;
   if (!pb) { try { pb = await prepare(); } catch (e) { toast('Backup failed: ' + e.message); return; } }
   const file = pb.file;
+  if (!forceDownload && S.bkDir) {
+    try { if (await folderReady(true)) { await writeToFolder(file, pb.builtAt); await markBackedUp(pb.builtAt); toast('Backed up to your folder: ' + S.bkDir.name); return; } }
+    catch (e) { if (e.name === 'AbortError') return; toast('Could not write to the folder (' + (e.message || e.name) + '). Using the normal backup instead.', 6000); }
+  }
   const touch = navigator.maxTouchPoints > 0;
   if (!forceDownload && touch && navigator.canShare && navigator.canShare({ files: [file] })) {
     try {
@@ -293,24 +318,71 @@ function refreshBanner() { const b = $('#banner'); if (b) b.innerHTML = bannerHT
 
 function shell(active, main) {
   const L = (h, k, ico, t) => `<a href="#/${h}" class="${active === k ? 'on' : ''}"><b>${ico}</b>${t}</a>`;
-  return `<div class="app"><nav class="nav"><div class="brand">Clinic EMR</div>${L('', 'today', '▦', 'Today')}${L('patients', 'patients', '☰', 'Patients')}${L('print', 'print', '⎙', 'Print')}${L('settings', 'settings', '☁', 'Backup')}</nav>
+  return `<div class="app"><nav class="nav"><div class="brand">Clinic EMR</div>${L('', 'today', '▦', 'Calendar')}${L('patients', 'patients', '☰', 'Patients')}${L('print', 'print', '⎙', 'Print')}${L('settings', 'settings', '☁', 'Backup')}</nav>
   <main><div id="banner">${bannerHTML()}</div>${main}</main></div>`;
 }
 
+
+/* ---------- calendar (month grid with counts; tap a day for its list) ---------- */
+const activeAppts = () => list('appt').filter(a => a.status !== 'cancelled');
+function monthGrid(d) {
+  const [y, m] = d.split('-').map(Number), first = new Date(y, m - 1, 1), days = new Date(y, m, 0).getDate(), pre = `${y}-${pad(m)}-`;
+  const cnt = {}, fu = {}; let total = 0, totalFu = 0;
+  activeAppts().filter(a => (a.date || '').startsWith(pre)).forEach(a => { cnt[a.date] = (cnt[a.date] || 0) + 1; total++; if (a.reason === 'Follow-up') { fu[a.date] = (fu[a.date] || 0) + 1; totalFu++; } });
+  const mo = (k) => ymd(new Date(y, m - 1 + k, 1));
+  let cells = ''.padStart(first.getDay() * 0, '');
+  for (let i = 0; i < first.getDay(); i++) cells += '<span class="cal-x"></span>';
+  for (let k = 1; k <= days; k++) {
+    const ds = pre + pad(k), c = cnt[ds] || 0;
+    cells += `<a href="#/?d=${ds}" class="cal-d${ds === d ? ' sel' : ''}${ds === today() ? ' now' : ''}${c ? ' has' : ''}" aria-label="${fmtDate(ds)}: ${c} appointment${c === 1 ? '' : 's'}"><b>${k}</b>${c ? `<i>${c}</i>` : ''}</a>`;
+  }
+  return `<div class="card cal"><div class="row sp"><a class="btn sm" href="#/?d=${mo(-1)}">‹</a><b>${first.toLocaleDateString('en-PH', { month: 'long', year: 'numeric' })}</b><a class="btn sm" href="#/?d=${mo(1)}">›</a></div>
+  <div class="cal-g cal-h"><span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span></div>
+  <div class="cal-g">${cells}</div>
+  <p class="sm mut" style="margin:8px 0 0"><b>${total}</b> appointment${total === 1 ? '' : 's'} this month (<b>${totalFu}</b> follow-up${totalFu === 1 ? '' : 's'}). The number in a day is how many are booked.</p></div>`;
+}
+/* ---------- appointment reminders (message is composed here; you tap send in your own Messages / Viber / WhatsApp) ---------- */
+const phPhone = raw => { let d = String(raw || '').replace(/\D/g, ''); if (/^09\d{9}$/.test(d)) d = '63' + d.slice(1); else if (/^9\d{9}$/.test(d)) d = '63' + d; return /^639\d{9}$/.test(d) ? d : ''; };
+const apptLabel = a => `${a.reason === 'Follow-up' ? 'follow-up' : 'appointment'}`;
+function remindText(a) {
+  const p = S.rec.get(a.pid), who = S.settings.clinic || S.settings.name || 'the clinic', dt = new Date(a.date + 'T00:00').toLocaleDateString('en-PH', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  let tm = ''; if (a.time) { const [h, m] = a.time.split(':').map(Number); tm = ` at ${((h + 11) % 12) + 1}:${pad(m)} ${h < 12 ? 'AM' : 'PM'}`; }
+  return `Good day${p ? ' ' + p.first : ''}! This is a reminder from ${who}: you have a ${apptLabel(a)} on ${dt}${tm}.${S.settings.hours ? ' Clinic hours: ' + S.settings.hours + '.' : ''} To reschedule, please contact us${S.settings.phone ? ' at ' + S.settings.phone : ''}. Thank you.`;
+}
+function remindDlg(ids) {
+  const rows = ids.map(id => S.rec.get(id)).filter(a => a && !a.deleted).map(a => {
+    const p = S.rec.get(a.pid), num = phPhone(p && p.phone), nm = p ? pname(p) : (a.walkin || '(no name)');
+    const txt = remindText(a);
+    return `<div class="card" data-rid="${a.id}"><div class="row sp"><b>${esc(nm)}</b><span class="sm mut">${esc(fmtDate(a.date))}${a.time ? ' ' + esc(a.time) : ''}${a.remindedAt ? ' · reminded ' + esc(ago(a.remindedAt)) : ''}</span></div>
+      ${num ? `<div class="sm mut">+${num}</div>` : `<div class="sm" style="color:var(--bad)">${p && p.phone ? 'This number is not a valid Philippine mobile number: ' + esc(p.phone) : 'No mobile number on file.'} Add it in the patient record.</div>`}
+      <textarea rows="4" data-rtext>${esc(txt)}</textarea>
+      <div class="row" style="margin-top:6px">${num ? `<button class="btn primary sm" data-act="remind-go" data-via="sms" data-id="${a.id}" data-n="${num}">Text message</button><button class="btn sm" data-act="remind-go" data-via="wa" data-id="${a.id}" data-n="${num}">WhatsApp</button><button class="btn sm" data-act="remind-go" data-via="viber" data-id="${a.id}" data-n="${num}">Viber</button>` : ''}<button class="btn sm" data-act="remind-go" data-via="copy" data-id="${a.id}" data-n="${num}">Copy text</button></div></div>`;
+  }).join('');
+  dialog(`<h2 style="margin-top:0">Appointment reminders</h2><p class="sm mut">The message has the date and time only: no diagnosis, no clinical details. It opens in your own Messages, WhatsApp or Viber and you tap Send; nothing is sent from this app. Contact only patients who gave you their number for this purpose (RA 10173). Edit the text if you wish.</p>${rows || '<p>No appointments to remind.</p>'}<div class="row" style="margin-top:10px"><button class="btn" data-act="close-dlg">Close</button></div>`);
+}
+function fuPlan(a) {
+  const e = a.id && a.id.startsWith('ap_') ? S.rec.get(a.id.slice(3)) : null; if (!e || e.deleted) return '';
+  const n = normEnc(e), pl = stripAI(n.plans || '').replace(/\s+/g, ' ').trim(), dx = (n.dx || '').replace(/\s+/g, ' ').trim();
+  if (!pl && !dx) return '';
+  return `<div class="sm" style="margin-top:3px">${dx ? `<span class="mut">Dx</span> ${esc(dx.slice(0, 90))}` : ''}${dx && pl ? ' · ' : ''}${pl ? `<span class="mut">Plan</span> ${esc(pl.slice(0, 160))}${pl.length > 160 ? '…' : ''}` : ''}</div>`;
+}
 function todayView(d) {
   d = d || today();
-  const appts = list('appt').filter(a => a.date === d).sort((a, b) => (a.time || '99').localeCompare(b.time || '99'));
+  const appts = activeAppts().filter(a => a.date === d).sort((a, b) => (a.time || '99').localeCompare(b.time || '99'));
   const rows = appts.map(a => {
     const p = S.rec.get(a.pid), nm = p ? `<a href="#/patient/${p.id}">${esc(pname(p))}</a>` : esc(a.walkin || '(no name)');
     const cls = { done: 'ok', cancelled: 'bad' }[a.status] || '';
-    return `<div class="item"><div><div class="t">${esc(a.time || '--:--')} · ${nm}</div><div class="sm mut">${esc(a.reason || '')}</div></div>
+    return `<div class="item"><div><div class="t">${esc(a.time || '--:--')} · ${nm}</div><div class="sm mut">${esc(a.reason || '')}${a.remindedAt ? ' · <span class="chip ok">reminded ' + esc(ago(a.remindedAt)) + '</span>' : ''}</div>${fuPlan(a)}</div>
       <div class="row"><span class="chip ${cls}">${esc(a.status || 'scheduled')}</span>
       ${a.status !== 'done' ? `<button class="btn sm" data-act="appt-status" data-id="${a.id}" data-s="done">Done</button>` : ''}
-      <a class="btn sm" href="#/appt/${a.id}">Edit</a></div></div>`;
+      ${a.status !== 'done' && p && p.phone ? `<button class="btn sm" data-act="remind" data-id="${a.id}">✉ Remind</button>` : ''}<a class="btn sm" href="#/appt/${a.id}">Edit</a></div></div>`;
   }).join('');
   const stats = `${list('patient').length} patients · ${list('encounter').length} encounters`;
   return `<div class="row sp"><h1>${d === today() ? 'Today' : fmtDate(d)}</h1><a class="btn primary" href="#/appt/new?d=${d}">+ Appointment</a></div>
-  <div class="row" style="margin-bottom:10px"><a class="btn sm" href="#/?d=${addDays(d, -1)}">‹ Prev</a><a class="btn sm" href="#/">Today</a><a class="btn sm" href="#/?d=${addDays(d, 1)}">Next ›</a><span class="mut sm">${fmtDate(d)}</span></div>
+  <div class="row" style="margin-bottom:10px"><a class="btn sm" href="#/?d=${addDays(d, -1)}">‹ Day</a><a class="btn sm" href="#/">Today</a><a class="btn sm" href="#/?d=${addDays(d, 1)}">Day ›</a><span class="mut sm">${fmtDate(d)}</span></div>
+  ${monthGrid(d)}
+  <h2>${appts.length} appointment${appts.length === 1 ? '' : 's'} on ${fmtDate(d)}${appts.filter(a => a.reason === 'Follow-up').length ? ` <span class="mut sm">(${appts.filter(a => a.reason === 'Follow-up').length} follow-up)</span>` : ''}</h2>
+  ${appts.some(a => a.status !== 'done') ? `<div class="row" style="margin-bottom:8px"><button class="btn" data-act="remind-day" data-d="${d}">✉ Remind this day's patients (${appts.filter(a => a.status !== 'done').length})</button></div>` : ''}
   <div class="card">${rows || '<p class="mut" style="margin:.3rem 0">No appointments for this day.</p>'}</div>
   <p class="mut sm">${stats}</p>`;
 }
@@ -381,13 +453,16 @@ function normEnc(r) {
   n.fuOn = r.fuOn !== undefined ? !!r.fuOn : !!r.fu;
   // v0.4 boxes: CC, HPI, PMH, Others, PE, Ancillary & Laboratory (field name "results"), Dx. Older Tx / Plans text is folded into Others.
   n.others = r.others !== undefined ? r.others : [n.tx && 'Treatment: ' + n.tx, n.plans && 'Plans: ' + n.plans].filter(Boolean).join('\n');
+  // v0.6: separate boxes "Differential diagnosis" (ddx) and "Plans" (therapeutics and diagnostics for the next follow-up). Older visits had Tx/Plans folded into Others above.
+  n.plans = r.others !== undefined ? (r.plans || '') : '';
+  n.ddx = r.ddx || '';
   return n;
 }
 /* ---------- summary of previous consultations (local, deterministic; no AI) ---------- */
 const PREV_RE = /Previous visits \(auto-summary\):[\s\S]*?(\n\n|$)/;
 const stripPrev = t => String(t || '').replace(PREV_RE, '').trim();
 // AI-labelled text (differential, analysis, AI summary) is never carried into a later visit's summary: it is unverified suggestion, not history.
-const stripAI = t => String(t || '').replace(/AI analysis \(verify before relying\):[\s\S]*?(\n\s*\n|$)/g, '').replace(/Summary \(AI, verify\):[^\n]*(\n|$)/g, '').replace(/Differential \(AI-suggested, verify\):[\s\S]*?(\n\s*\n|$)/g, '').trim();
+const stripAI = t => String(t || '').replace(/AI analysis \(verify before relying\):[\s\S]*?(\n\s*\n|$)/g, '').replace(/Summary \(AI, verify\):[^\n]*(\n|$)/g, '').replace(/Differential \(AI-suggested, verify\):[\s\S]*?(\n\s*\n|$)/g, '').replace(/AI-suggested (?:differential|workup) \(verify\):[\s\S]*?(\n\s*\n|$)/g, '').trim();
 const prevBlock = t => `Previous visits (auto-summary):\n${t}\n\n`;
 function prevSummary(pid, date, exceptId, max = 4, full = false) {
   const vis = forPatient(pid).filter(r => r.type === 'encounter' && r.id !== exceptId && (r.date || '') <= (date || today())).sort(byDateDesc);
@@ -395,7 +470,7 @@ function prevSummary(pid, date, exceptId, max = 4, full = false) {
   const cut = (s, k) => stripAI(stripPrev(s)).replace(/\s+/g, ' ').slice(0, k);
   const one = (r, deep) => {
     const n = normEnc(r), v = [r.bp && 'BP ' + r.bp, r.hr && 'HR ' + r.hr, r.wt && 'Wt ' + r.wt + ' kg'].filter(Boolean).join(', ');
-    return `${fmtDate(r.date)}: ` + [n.cc && 'CC ' + cut(n.cc, 120), deep && n.hpi && 'HPI ' + cut(n.hpi, 220), deep && v && 'Vitals ' + v, n.dx && 'Dx ' + cut(n.dx, 160), deep && n.results && 'Ancillary/Lab ' + cut(n.results, 200), deep && n.others && 'Others ' + cut(n.others, 200), n.fuOn && n.fu && 'Follow-up ' + fmtDate(n.fu)].filter(Boolean).join('; ');
+    return `${fmtDate(r.date)}: ` + [n.cc && 'CC ' + cut(n.cc, 120), deep && n.hpi && 'HPI ' + cut(n.hpi, 220), deep && v && 'Vitals ' + v, n.dx && 'Dx ' + cut(n.dx, 160), deep && n.results && 'Ancillary/Lab ' + cut(n.results, 200), deep && stripPrev(n.others) && 'Others ' + cut(stripPrev(n.others), 200), deep && n.plans && 'Plans ' + cut(stripAI(n.plans), 240), n.fuOn && n.fu && 'Follow-up ' + fmtDate(n.fu)].filter(Boolean).join('; ');
   };
   return vis.slice(0, max).map((r, i) => (i === 0 ? 'Last visit — ' : 'Earlier — ') + one(r, full || i === 0)).join('\n');
 }
@@ -406,7 +481,7 @@ function encounterForm(r, p) {
     if (S.settings.autoPrev !== false) { const ps = prevSummary(p.id, dt, ''); if (ps) n.others = prevBlock(ps) + (n.others || ''); }
   }
   const prev = prevSummary(p.id, dt, r.id || '');
-  const box = (label, name, rows) => fld(label, name, n[name], { area: 1, rows });
+  const box = (label, name, rows, ph) => fld(label, name, n[name], { area: 1, rows, ph });
   const chip = (d, t) => `<button type="button" class="btn sm" data-act="fu-chip" data-d="${d}">${t}</button>`;
   return `<h1>${r.id ? 'Visit' : 'New visit'}</h1>${ptBar(p)}
   <form data-submit="encounter" data-live="encounter" data-id="${r.id || ''}" data-pid="${p.id}" class="fgrid">
@@ -439,6 +514,10 @@ function encounterForm(r, p) {
     ${box('Physical examination (PE)', 'pe', 5)}
     ${box('Ancillary & Laboratory (labs, imaging, ECG)', 'results', 3)}
     ${box('Diagnosis (Dx)', 'dx', 3)}
+    ${box('Differential diagnosis (AI-suggested, verify; not used on certificates or referrals)', 'ddx', 4)}
+    <div class="row" style="margin:-4px 0 8px"><button type="button" class="btn sm" data-act="ddx-suggest">Suggest differential</button><span class="sm mut" id="ddx-status"></span></div>
+    <div id="ddx-extra"></div>
+    ${box('Plans (therapeutics and diagnostics for the next follow-up)', 'plans', 5, 'Therapeutics:\n1. drug, dose, frequency, duration\nDiagnostics:\n1. test to repeat or request')}
     <div class="card fubox">
       <label class="chk"><input type="checkbox" name="fuOn"${n.fuOn ? ' checked' : ''}><span><b>Follow-up</b> (tick to schedule; it is added to Today’s appointments)</span></label>
       <div class="row">${fld('Follow-up date', 'fu', n.fu, { type: 'date', attrs: n.fuOn ? '' : 'disabled' })}</div>
@@ -651,6 +730,13 @@ function settingsView() {
     <div class="row" style="margin-top:10px"><button class="btn sm" data-act="backup-dl">Download file instead</button><button class="btn sm" data-act="setup-vault-change">${S.vault ? 'Change passphrase' : 'Set passphrase'}</button></div>
   </div>
   <div class="card">
+    <h2 style="margin-top:0">Backup folder (one tap, no share sheet)</h2>
+    ${FSA ? `<p class="sm" style="margin-top:0">${S.bkDir ? `Folder: <b>${esc(S.bkDir.name)}</b>. <b>Back up now</b> now saves straight into it as <code>ClinicEMR_latest.emr.json</code> (plus one dated copy a day). Choose your iCloud Drive “EMR” folder so it syncs to your other devices.` : 'Pick your iCloud Drive “EMR” folder once. After that, Back up now writes into it in one tap, with no dialog.'}</p>
+      <div class="row"><button class="btn primary" data-act="bk-folder">${S.bkDir ? 'Change folder' : 'Choose backup folder'}</button>${S.bkDir ? '<button class="btn" data-act="bk-folder-clear">Stop using folder</button>' : ''}</div>
+      ${S.bkDir ? `<label class="chk" style="margin-top:8px"><input type="checkbox" data-autofolder${S.settings.autoFolder ? ' checked' : ''}><span>Also back up automatically about a second after each change (while the app is open and the browser still has folder access)</span></label>` : ''}`
+      : `<p class="sm" style="margin:0">This browser cannot write to a folder by itself (Safari, iPad and iPhone do not allow it for web apps). Here <b>Back up now</b> is one tap to the share sheet, then <b>Save to Files → iCloud Drive → EMR</b>; iOS remembers that folder for next time. For fully silent folder backups use <b>Chrome or Edge</b> on the Mac or PC.</p>`}
+  </div>
+  <div class="card">
     <h2 style="margin-top:0">Use on another device</h2>
     <ol class="sm" style="padding-left:20px;margin:0">
       <li>Install the app on the other device and open it once.</li>
@@ -691,7 +777,7 @@ const DICT = (() => {
     ddx: [['differential diagnosis', 1], ['differentials', 0], ['differential', 0], ['ddx', 0]],
     ai: [['cannot-miss', 0], ['cannot miss', 0], ['work-up', 0], ['workup', 0], ['gaps', 0]],
     summary: [['summary', 0]],
-    tx: [['treatment', 0], ['tx', 0]],
+    tx: [['therapeutics', 0], ['therapeutic', 0], ['treatment', 0], ['tx', 0]],
     plans: [['plans', 0], ['plan', 0]],
     fu: [['follow-up', 0], ['follow up', 0], ['followup', 0], ['f/u', 0]],
   };
@@ -752,11 +838,14 @@ function applyDictation(f) {
     el.value = (replace || !el.value.trim()) ? val : el.value.replace(/\s+$/, '') + '\n' + val;
     if (!filled.includes(name)) filled.push(name);
   };
-  // Tx / Plans / AI analysis / summary have no box of their own any more: they go into Others with a label.
-  const oth = [fields.others, fields.tx && 'Treatment: ' + fields.tx, fields.plans && 'Plans: ' + fields.plans, fields.summary && 'Summary (AI, verify): ' + fields.summary, fields.ai && 'AI analysis (verify before relying):\n' + fields.ai.join('\n')].filter(Boolean).join('\n');
+  // v0.6: treatment and plan go to the Plans box, the AI differential (and cannot-miss list) to its own box. AI workup / gaps / summary go to Others, labelled.
+  const aiLines = fields.ai || [], cannot = aiLines.filter(x => /^cannot/i.test(x)), rest = aiLines.filter(x => !/^cannot/i.test(x));
+  const oth = [fields.others, fields.summary && 'Summary (AI, verify): ' + fields.summary, rest.length && 'AI analysis (verify before relying):\n' + rest.join('\n')].filter(Boolean).join('\n');
   if (oth) fields.others = oth; else delete fields.others;
-  if (fields.ddx) fields.dx = (fields.dx ? fields.dx + '\n' : '') + 'Differential (AI-suggested, verify):\n' + fields.ddx;
-  for (const k of ['cc', 'hpi', 'pmh', 'others', 'pe', 'results', 'dx']) if (fields[k]) put(k, fields[k]);
+  const pl = [fields.tx && 'Therapeutics: ' + fields.tx, fields.plans && 'Plan: ' + fields.plans].filter(Boolean).join('\n');
+  if (pl) fields.plans = pl; else delete fields.plans;
+  if (fields.ddx || cannot.length) fields.ddx = 'AI-suggested differential (verify):\n' + [fields.ddx, ...cannot].filter(Boolean).join('\n'); else delete fields.ddx;
+  for (const k of ['cc', 'hpi', 'pmh', 'others', 'pe', 'results', 'dx', 'ddx', 'plans']) if (fields[k]) put(k, fields[k]);
   let note = '';
   if (fields.fu) {
     const d = parseFollowUp(fields.fu, f.elements.date.value || today());
@@ -837,7 +926,7 @@ function docHTML(r) {
     const v = [r.bp && 'BP ' + r.bp + ' mmHg', r.hr && 'HR ' + r.hr + '/min', r.rr && 'RR ' + r.rr + '/min', r.temp && 'T ' + r.temp + ' °C', r.spo2 && 'SpO₂ ' + r.spo2 + '%', r.wt && 'Wt ' + r.wt + ' kg', r.ht && 'Ht ' + r.ht + ' cm', bmi(+r.wt, +r.ht) && 'BMI ' + bmi(+r.wt, +r.ht).toFixed(1)].filter(Boolean).join(' · ');
     const sec = (t, x) => x ? `<h2>${t}</h2><div class="pre">${esc(x)}</div>` : '';
     return `<div class="sheet">${letterhead()}<h1>CLINIC NOTE</h1>${ptBlock(p, r.date)}${p.allergies ? `<p><b>Allergies:</b> ${esc(p.allergies)}</p>` : ''}
-    ${sec('Chief complaint (CC)', n.cc)}${sec('History of present illness (HPI)', n.hpi)}${sec('Past medical history (PMH)', n.pmh)}${sec('Others', n.others)}${v ? `<h2>Vitals</h2><div>${esc(v)}</div>` : ''}${sec('Physical examination (PE)', n.pe)}${sec('Ancillary &amp; Laboratory', n.results)}${sec('Diagnosis (Dx)', n.dx)}${n.fuOn && n.fu ? `<p><b>Follow-up:</b> ${esc(fmtDate(n.fu))}</p>` : ''}${sigBlock(false)}</div>`;
+    ${sec('Chief complaint (CC)', n.cc)}${sec('History of present illness (HPI)', n.hpi)}${sec('Past medical history (PMH)', n.pmh)}${sec('Others', n.others)}${v ? `<h2>Vitals</h2><div>${esc(v)}</div>` : ''}${sec('Physical examination (PE)', n.pe)}${sec('Ancillary &amp; Laboratory', n.results)}${sec('Diagnosis (Dx)', n.dx)}${sec('Plans (therapeutics and diagnostics)', stripAI(n.plans))}${n.fuOn && n.fu ? `<p><b>Follow-up:</b> ${esc(fmtDate(n.fu))}</p>` : ''}${sigBlock(false)}</div>`;
   }
   if (r.type === 'preop') {
     const L = preopLogic(r), meds = arr(r.med_drug).map((d, i) => ({ d, i: arr(r.med_inst)[i] })).filter(x => x.d);
@@ -905,7 +994,7 @@ const SUBMITS = {
   async encounter(f, e) {
     const o = getForm(f), id = f.dataset.id || undefined;
     const fuOn = !!o.fuOn && !!o.fu;
-    const rec = await saveRec('encounter', { ...o, fuOn, fu: fuOn ? o.fu : '', tx: '', plans: '', pid: f.dataset.pid }, id);   // Tx / Plans now live inside Others
+    const rec = await saveRec('encounter', { ...o, fuOn, fu: fuOn ? o.fu : '', tx: '', pid: f.dataset.pid }, id);   // Tx lives in Plans (Therapeutics); Differential and Plans have their own boxes since v0.6
     const aid = 'ap_' + rec.id, ex = S.rec.get(aid);
     if (fuOn) await saveRec('appt', { pid: rec.pid, date: rec.fu, time: ex?.time || '', reason: 'Follow-up', status: ex?.status || 'scheduled', deleted: false }, aid);
     else if (ex && !ex.deleted) await saveRec('appt', { deleted: true }, aid);
@@ -967,6 +1056,13 @@ const SUBMITS = {
 const ACTIONS = {
   backup: () => doBackup(),
   'backup-dl': () => doBackup(true),
+  'bk-folder': async () => {
+    try {
+      const h = await window.showDirectoryPicker({ id: 'clinicemr', mode: 'readwrite', startIn: 'documents' });
+      S.bkDir = h; await setMeta('bkDir', h); render(); toast('Folder set: ' + h.name + '. Tap Back up now.');
+    } catch (e) { if (e.name !== 'AbortError') toast('Could not choose a folder: ' + (e.message || e.name), 6000); }
+  },
+  'bk-folder-clear': async () => { S.bkDir = null; await idb.run('meta', 'readwrite', s => s.delete('bkDir')); await saveSettings({ autoFolder: false }); render(); toast('Back to the normal backup.'); },
   'setup-vault': () => setupVaultDlg(),
   'setup-vault-change': () => setupVaultDlg(() => toast('Passphrase saved. Tap Back up now.'), !!S.vault),
   import: () => importDlg(),
@@ -977,6 +1073,19 @@ const ACTIONS = {
     c.lastElementChild.querySelector('input').focus();
   },
   'del-row': el => { const f = el.closest('form'); el.closest('.row-el').remove(); if (f?.dataset.live) LIVE[f.dataset.live](f); },
+  'remind': el => remindDlg([el.dataset.id]),
+  'remind-day': el => remindDlg(activeAppts().filter(a => a.date === el.dataset.d && a.status !== 'done').sort((a, b) => (a.time || '99').localeCompare(b.time || '99')).map(a => a.id)),
+  'remind-go': async el => {
+    const card = el.closest('[data-rid]'), txt = card.querySelector('[data-rtext]').value, n = el.dataset.n, via = el.dataset.via, enc = encodeURIComponent(txt);
+    if (via === 'copy') { try { await navigator.clipboard.writeText(txt); toast('Text copied.'); } catch { card.querySelector('[data-rtext]').select(); toast('Select all and copy it.'); } }
+    else {
+      if (via === 'viber') { try { await navigator.clipboard.writeText(txt); } catch { } toast('Text copied. Paste it in the Viber chat that opens.', 6000); }
+      const url = via === 'sms' ? `sms:+${n}?&body=${enc}` : via === 'wa' ? `https://wa.me/${n}?text=${enc}` : `viber://chat?number=%2B${n}`;
+      const a = document.createElement('a'); a.href = url; if (via === 'wa') { a.target = '_blank'; a.rel = 'noopener'; } document.body.appendChild(a); a.click(); a.remove();
+    }
+    await saveRec('appt', { remindedAt: Date.now(), remindedVia: via }, el.dataset.id);
+    const t = card.querySelector('.sm.mut'); if (t && !/reminded/.test(t.textContent)) t.textContent += ' · reminded just now';
+  },
   'appt-status': async el => { await saveRec('appt', { status: el.dataset.s }, el.dataset.id); render(); },
   'delete-rec': el => {
     const r = S.rec.get(el.dataset.id);
@@ -1060,7 +1169,7 @@ const ACTIONS = {
 SUBMITS.wipe = async f => {
   if (getForm(f).w !== 'ERASE') return;
   await idb.clear('records'); await idb.clear('meta');
-  S.rec = new Map(); S.settings = { ...DEFAULT_SETTINGS }; S.vault = null; S.lastBackupAt = 0; S.prepared = null;
+  S.rec = new Map(); S.bkDir = null; S.settings = { ...DEFAULT_SETTINGS }; S.vault = null; S.lastBackupAt = 0; S.prepared = null;
   S.deviceId = uid(); await setMeta('device', S.deviceId);
   closeDialog(); location.hash = '#/'; render(); toast('Device erased.');
 };
@@ -1094,6 +1203,7 @@ document.addEventListener('submit', e => {
   const f = e.target.closest('form[data-live]');
   if (f && !(ev === 'input' && e.target.type === 'checkbox')) LIVE[f.dataset.live]?.(f, e);
   else if (f && e.target.type === 'checkbox') LIVE[f.dataset.live]?.(f, e);
+  if (ev === 'change' && e.target.matches('[data-autofolder]')) { saveSettings({ autoFolder: e.target.checked }).then(() => { if (e.target.checked) autoFolderBackup(); }); }
   if (ev === 'change' && e.target.matches('[data-prevauto]')) saveSettings({ autoPrev: e.target.checked });
   if (ev === 'change' && e.target.id === 'ai-mode' && aiCtx) $('#ai-prompt').value = aiBuild(e.target.value, { ...aiCtx.o, _dict: aiCtx.o._dict }, aiCtx.p);
   if (ev === 'input' && e.target.matches('[data-live-search]')) $('#plist').innerHTML = patientRows(e.target.value);
@@ -1110,6 +1220,7 @@ $('#dlg').addEventListener('close', () => { $('#dlg').innerHTML = ''; });
     S.deviceId = await idb.get('meta', 'device');
     if (!S.deviceId) { S.deviceId = uid(); await setMeta('device', S.deviceId); }
     S.lastBackupAt = await idb.get('meta', 'lastBackupAt') || 0;
+    try { S.bkDir = await idb.get('meta', 'bkDir') || null; } catch { S.bkDir = null; }
     try { if (navigator.storage?.persist) S.persisted = (await navigator.storage.persisted()) || (await navigator.storage.persist()); } catch { }
   } catch (e) {
     $('#app').innerHTML = `<main><h1>Storage unavailable</h1><p class="err">${esc(e.message)}</p><p>This browser blocked local storage (private browsing?). Open the app in a normal window.</p></main>`;

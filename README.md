@@ -1,3 +1,19 @@
+# Clinic EMR v0.8.0
+
+- **Appointment reminders**: on the Calendar day list, "Remind" (one patient) or "Remind this day's patients". Composes a short message (date, time, follow-up or appointment; no diagnosis) and opens it in your own Messages, WhatsApp or Viber to send. Rows show "reminded". Needs the patient's mobile number (PH format) and your clinic phone in Backup tab, letterhead.
+- The Mercado Clinic Pad now fills a generic name (via Claude) for medicines not in its list; saving the Rx adds them to the list.
+
+# Clinic EMR v0.7.0
+
+- **Calendar**: the first tab is now a month grid; each day shows how many appointments and follow-ups are booked, with a monthly total. Tap a day for its list; follow-up rows show the Dx and Plans written at the last visit.
+- **One-tap backup to a folder** (Chrome or Edge on Mac/Windows/Android): Backup tab, choose your iCloud Drive EMR folder once; Back up now then writes ClinicEMR_latest.emr.json (and a dated copy) with no dialog. Optional automatic backup after each change. Safari, iPad and iPhone cannot do this for web apps and keep the share sheet.
+
+# Clinic EMR v0.6.0
+
+- Visit boxes now end: Dx, **Differential diagnosis** (AI-suggested, own box, never used on certificates/referrals), **Plans** (therapeutics and diagnostics for the next follow-up). Medications are read from the Plans box (lines under Therapeutics/Tx/Rx) for the Mercado Clinic Pad.
+- Suggest differential: button under the box. With a Claude API key it calls Claude, with name, address and phone/ID numbers removed first. Optional setting (Backup tab, Claude connection): do it automatically when you leave the Dx box (off by default, asks to confirm). Your own text in the box is never overwritten by auto.
+- Claude's workup/gaps are offered separately; "Add to Plans" writes them with an AI label.
+
 # Clinic EMR v0.5.1
 
 - Medications written under Tx: / Rx: / Plan: in a visit (Others box) are listed on the Print page (home medications and allergy lines are skipped; edit the list) and written into the Mercado Clinic Pad Rx lines by From EMR. Dx lines go to the Pad certificate and referral.

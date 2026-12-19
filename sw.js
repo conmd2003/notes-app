@@ -1,5 +1,5 @@
 /* Offline shell cache. Bump CACHE on every release so devices pick up the new files. */
-const CACHE = 'clinic-emr-v0.5.1';
+const CACHE = 'clinic-emr-v0.8.0';
 const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'pad.js', 'claude.js', 'manifest.webmanifest',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 

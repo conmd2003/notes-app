@@ -685,8 +685,8 @@ const MCP_URL = 'https://claude.ai/artifact/KCZ6GVMRrdtcv3jzPD3CRD';
    AI-labelled text and the previous-visit auto-summary are excluded: suggestions are never turned into a prescription by themselves. */
 function medLines(enc) {
   if (!enc) return [];
-  const n = normEnc(enc), text = stripAI(stripPrev([n.others, n.tx && 'Tx: ' + n.tx].filter(Boolean).join('\n')));
-  const HEAD = /^(rx|tx|treatment|therapeutic|therapy|plans?|prescription|discharge meds|meds to prescribe)\s*:?\s*(.*)$/i, CURRENT = /\b(home|current|present|maintenance|previous|prior|past|regular|usual|outpatient|baseline|taking|takes|on |compliant|non-?compliant|not taking|stopped|discontinued|allerg)/i, DOSE = /\b\d+(?:[.,]\d+)?\s?(?:mg|mcg|µg|g|iu|ml|units?)\b(?!\s*\/\s*(?:dl|l)\b)/i, LAB = /\b(?:mg\/dl|mmol|mEq|creatinine|glucose|hba1c|sodium|potassium)\b/i;
+  const n = normEnc(enc), text = stripAI(stripPrev([n.others, n.plans, n.tx && 'Tx: ' + n.tx].filter(Boolean).join('\n')));
+  const HEAD = /^(rx|tx|treatment|therapeutics?|therapy|prescription|discharge meds|meds to prescribe)\s*:?\s*(.*)$/i, CURRENT = /\b(home|current|present|maintenance|previous|prior|past|regular|usual|outpatient|baseline|taking|takes|on |compliant|non-?compliant|not taking|stopped|discontinued|allerg)/i, DOSE = /\b\d+(?:[.,]\d+)?\s?(?:mg|mcg|µg|g|iu|ml|units?)\b(?!\s*\/\s*(?:dl|l)\b)/i, LAB = /\b(?:mg\/dl|mmol|mEq|creatinine|glucose|hba1c|sodium|potassium)\b/i;
   const out = []; let inMed = false;
   for (const raw of text.split('\n')) {
     let l = raw.trim();
@@ -694,7 +694,7 @@ function medLines(enc) {
     if (!HEAD.test(l) && CURRENT.test(l)) { inMed = false; continue; }   // home / current medications and allergy lines are not new prescriptions
     const h = HEAD.exec(l);
     if (h) { inMed = true; l = h[2].trim(); if (!l) continue; }
-    else if (/^[A-Za-z][A-Za-z &/-]{1,30}:\s*$/.test(l)) { inMed = false; continue; }
+    else if (/^[A-Za-z][A-Za-z &/-]{1,30}:/.test(l)) { inMed = false; if (/:\s*$/.test(l)) continue; }   // any other label (Diagnostics:, Plan:, Advice:...) ends the medication section
     l = l.replace(/^[-*•\d.)\s]+/, '').trim();
     if (!l || l.length > 160) continue;
     if (/^(advise|advised|monitor|repeat|refer|follow|diet|explain|counsel|continue monitoring|plan was)/i.test(l)) continue;

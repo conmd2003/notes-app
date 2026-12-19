@@ -140,3 +140,10 @@ details.dict[open]>summary{margin-bottom:8px}
 .grid>*,.fgrid>*{min-width:0}
 .grid input,.grid select,.fgrid input,.fgrid select{max-width:100%}
 label.f>span{overflow-wrap:anywhere}
+
+.cal-g{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:8px}
+.cal-h span{text-align:center;font-size:.72rem;font-weight:700;color:var(--mut);text-transform:uppercase}
+.cal-d{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:46px;border:1px solid var(--line);border-radius:10px;text-decoration:none;color:inherit;background:var(--card)}
+.cal-d b{font-weight:600}.cal-d i{font-style:normal;font-size:.72rem;font-weight:700;background:var(--pri);color:var(--priink);border-radius:99px;padding:0 .45rem;margin-top:2px}
+.cal-d.has{background:var(--soft)}.cal-d.now{border-color:var(--pri);border-width:2px}.cal-d.sel{outline:3px solid var(--pri);outline-offset:1px}
+@media (max-width:480px){.cal-d{min-height:40px}.cal-g{gap:3px}}
