@@ -147,3 +147,8 @@ label.f>span{overflow-wrap:anywhere}
 .cal-d b{font-weight:600}.cal-d i{font-style:normal;font-size:.72rem;font-weight:700;background:var(--pri);color:var(--priink);border-radius:99px;padding:0 .45rem;margin-top:2px}
 .cal-d.has{background:var(--soft)}.cal-d.now{border-color:var(--pri);border-width:2px}.cal-d.sel{outline:3px solid var(--pri);outline-offset:1px}
 @media (max-width:480px){.cal-d{min-height:40px}.cal-g{gap:3px}}
+
+.ver{font-weight:500;font-size:.75rem;color:var(--mut)}
+.vertop{font-size:.75rem;color:var(--mut);margin:0 0 6px;text-align:right}
+@media (min-width:900px){.vertop{display:none}}
+@media print{.vertop{display:none}}

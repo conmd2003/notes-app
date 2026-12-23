@@ -6,7 +6,7 @@
    - API use is billed to your Anthropic API account (separate from a claude.ai subscription). Check Anthropic's commercial terms for data retention
      before sending anything identifiable; this app sends age and sex only by default. */
 (() => {
-const MODELS = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'];
+const MODELS = ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-5-5'];
 const hasKey = () => { try { return localStorage.getItem('emr:ai') === '1'; } catch { return false; } };
 const SYSTEM = 'You support a licensed physician (Internal Medicine, Philippines). Follow the requested output format exactly, in plain text. Use only the data given; say what is missing; mark anything you are not certain of as unverified. Never output a patient name or contact detail. You provide decision support; the physician decides.';
 
@@ -29,8 +29,9 @@ async function ask(prompt, maxTokens = 2000) {
     const m = j && j.error && j.error.message ? j.error.message : '';
     throw new Error(res.status === 401 ? 'Claude rejected the API key. Check it in the Backup tab.' : res.status === 429 ? 'Rate limit or no credit on the API account. ' + m : res.status === 404 ? 'Model not found: ' + model + '. Change it in the Backup tab.' : `Claude error ${res.status}. ${m}`);
   }
-  const text = (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
-  if (!text) throw new Error('Claude returned no text.');
+  let text = (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
+  if (!text) throw new Error('Claude returned no text.' + (j.stop_reason === 'max_tokens' ? ' The answer was too long.' : ''));
+  if (j.stop_reason === 'max_tokens') text += '\n[INCOMPLETE: this answer was cut off]';
   return { text, model: j.model || model, usage: j.usage || {} };
 }
 

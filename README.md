@@ -1,3 +1,26 @@
+# Clinic EMR v1.0.1
+
+- The version number is shown when the app opens (beside the name on wide screens, at the top on phones) and on the lock screen.
+- Fixed: the Backup or Print page could open with "Something went wrong" if the app's files loaded slowly.
+- Fixed: an update could stay stuck on the old files. The new version now appears the second time you open the app.
+
+# Clinic EMR v1.0.0 (safety release)
+
+New file: safety.js. Upload every file in this folder.
+
+- Medicine hand-off: lines are no longer dropped silently. Anything with a dose that is not carried over is listed with the reason and an Add button (home medications, stop orders, lines in Others with no Tx:/Rx: heading). More than 10 medicines become extra prescription pages in the Pad (up to 40).
+- Allergy check on the Print page and in the built-in pad: same drug or common drug class. Not a complete interaction database.
+- Unsaved visit and preop notes are kept on the device about every 1.5 seconds and restored after a reload, a lock or leaving the page.
+- Edit history on patients, visits, preops, prescriptions and certificates (last 40 changes). When two devices changed the same record, the older version is kept there.
+- PIN lock (Backup tab): at opening and after 5 minutes idle. It hides the app; it does not encrypt the records on the device. Keep a device passcode on.
+- Refuses future birth dates and follow-up dates before the visit.
+- Claude replies that were cut off are marked INCOMPLETE. Default model claude-sonnet-5-6 (a model you already saved stays).
+
+# Clinic EMR v0.9.0
+
+- **Messenger reminders**: new "Messenger name or link" field on the patient. In the reminder dialog, the Messenger button copies the message and opens the chat (m.me link) or Messenger (name), where you or your secretary paste and send.
+- **Send list to secretary**: on a Calendar day, one text with the day's patients (name, Messenger, time, type) and the message template, to copy or share.
+
 # Clinic EMR v0.8.0
 
 - **Appointment reminders**: on the Calendar day list, "Remind" (one patient) or "Remind this day's patients". Composes a short message (date, time, follow-up or appointment; no diagnosis) and opens it in your own Messages, WhatsApp or Viber to send. Rows show "reminded". Needs the patient's mobile number (PH format) and your clinic phone in Backup tab, letterhead.
@@ -58,5 +81,5 @@ To update: replace the files (now including pad.js) and bump CACHE in sw.js.
 - Other device: Backup -> Import backup -> pick newest file -> passphrase -> Merge (newest edit per record wins).
 
 ## Limits
-No app lock (rely on device passcode + disk encryption), no live sync, no PhilHealth eClaims/FHIR, RCRI/DASI aids not validated in Filipino patients.
+No live sync, no PhilHealth eClaims/FHIR, RCRI/DASI aids not validated in Filipino patients.
 Formulary doses/amounts are suggestions from the Pad's starter list; the physician verifies every line. Allergy check is a text match only.

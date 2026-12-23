@@ -527,11 +527,10 @@ function quickFill(text) {
 function alerts() {
   const box = document.getElementById('pw-alerts'); if (!box) return;
   const p = S.rec.get(st.pid), out = [];
-  const al = p && p.allergies ? norm(p.allergies).split(/[^a-z]+/).filter(w => w.length >= 4 && !['none', 'known', 'allergy', 'allergies', 'drug', 'drugs', 'rash', 'reaction'].includes(w)) : [];
-  if (al.length) for (let i = 0; i < NROWS; i++) {
-    const m = st.rows[i].m, hay = norm((st.v['r' + i + 'n'] || '') + ' ' + (m ? byId[m.id]?.gname || '' : '') + ' ' + (st.v['r' + i + 's'] || ''));
-    const hit = al.find(w => hay.includes(w.slice(0, Math.max(5, w.length - 2))));
-    if (hit) out.push(`Line ${i + 1}: allergy on file (${escx(p.allergies)}). Text match only: it does not catch cross-reactive classes.`);
+  const al = (p && p.allergies || '').trim();
+  if (al) for (let i = 0; i < NROWS; i++) {
+    const m = st.rows[i].m, line = (st.v['r' + i + 'n'] || '') + ' ' + (m ? byId[m.id]?.gname || '' : '') + ' ' + (st.v['r' + i + 's'] || '');
+    allergyHits(line, al).forEach(t => out.push(`Line ${i + 1}: allergy on file (${escx(al)}): ${escx(t)}. Name and common classes only.`));
   }
   box.innerHTML = out.map(t => `<div class="banner bad"><div>${t}</div></div>`).join('');
 }
@@ -649,7 +648,8 @@ function html() {
   <div id="pw-alerts"></div>
   <div class="card" style="border-color:var(--pri)"><b>Mercado Clinic Pad</b> <span class="mut sm">your Rx pad: formulary, learned usage, lookups, certificate numbering</span>
     <p class="sm mut" style="margin:6px 0 10px">Tap the button: the patient block is copied and the Pad opens. In the Pad tap <b>From EMR</b> and paste: name, age, sex, address, Dx and follow-up fill in. The details pass through your clipboard only; the Pad stores none of them.</p>
-    <label class="f" style="margin:0 0 10px"><span>Medications to write in the Pad (one per line, taken from lines under Tx / Rx / Plan in this visit; home medications are skipped. Check the list: it is what the Pad will write)</span><textarea id="pw-meds" rows="4" placeholder="e.g. Amlodipine 10 mg 1 tab OD x 30 days"></textarea></label>
+    <label class="f" style="margin:0 0 10px"><span>Medications to write in the Pad (one per line, taken from the Plans box and from lines under Tx or Rx. Check the list: it is what the Pad will write)</span><textarea id="pw-meds" rows="4" placeholder="e.g. Amlodipine 10 mg 1 tab OD x 30 days"></textarea></label>
+    <div id="pw-medcheck"></div>
     <button class="btn primary" type="button" data-act="mcp-open">Open in Mercado Clinic Pad ↗</button></div>
   <h2 style="margin-top:18px">Built-in print <span class="mut sm">(offline fallback with its own Rx pad; certificates here are numbered 2026-E0001…, separate from the Pad)</span></h2>
   <section id="pw-rx"><h3>Prescription</h3>
@@ -683,26 +683,77 @@ const MCP_URL = 'https://claude.ai/artifact/KCZ6GVMRrdtcv3jzPD3CRD';
 /* Medication lines found in the visit's Others/Treatment text. Heuristic, always shown for editing before sending.
    A line counts when it sits under a Rx/Tx/Treatment/Medications/Plan heading, or carries a drug dose (mg, mcg, g, IU, mL, units; not mg/dL).
    AI-labelled text and the previous-visit auto-summary are excluded: suggestions are never turned into a prescription by themselves. */
-function medLines(enc) {
-  if (!enc) return [];
-  const n = normEnc(enc), text = stripAI(stripPrev([n.others, n.plans, n.tx && 'Tx: ' + n.tx].filter(Boolean).join('\n')));
-  const HEAD = /^(rx|tx|treatment|therapeutics?|therapy|prescription|discharge meds|meds to prescribe)\s*:?\s*(.*)$/i, CURRENT = /\b(home|current|present|maintenance|previous|prior|past|regular|usual|outpatient|baseline|taking|takes|on |compliant|non-?compliant|not taking|stopped|discontinued|allerg)/i, DOSE = /\b\d+(?:[.,]\d+)?\s?(?:mg|mcg|µg|g|iu|ml|units?)\b(?!\s*\/\s*(?:dl|l)\b)/i, LAB = /\b(?:mg\/dl|mmol|mEq|creatinine|glucose|hba1c|sodium|potassium)\b/i;
-  const out = []; let inMed = false;
-  for (const raw of text.split('\n')) {
-    let l = raw.trim();
-    if (!l) { inMed = false; continue; }
-    if (!HEAD.test(l) && CURRENT.test(l)) { inMed = false; continue; }   // home / current medications and allergy lines are not new prescriptions
-    const h = HEAD.exec(l);
-    if (h) { inMed = true; l = h[2].trim(); if (!l) continue; }
-    else if (/^[A-Za-z][A-Za-z &/-]{1,30}:/.test(l)) { inMed = false; if (/:\s*$/.test(l)) continue; }   // any other label (Diagnostics:, Plan:, Advice:...) ends the medication section
-    l = l.replace(/^[-*•\d.)\s]+/, '').trim();
-    if (!l || l.length > 160) continue;
-    if (/^(advise|advised|monitor|repeat|refer|follow|diet|explain|counsel|continue monitoring|plan was)/i.test(l)) continue;
-    if ((inMed || DOSE.test(l)) && !LAB.test(l)) l.split(/\s*;\s*/).forEach(x => { x = x.trim(); if (x && (inMed || DOSE.test(x))) out.push(x); });
-  }
-  return [...new Set(out)].slice(0, NROWS);
+/* v1.0: returns { meds, held }. Nothing with a dose disappears silently: a line that is not carried over is listed with the reason. */
+function medScan(enc) {
+  const meds = [], held = []; if (!enc) return { meds, held };
+  const n = normEnc(enc), clean = t => stripAI(stripPrev(t || ''));
+  const HEAD = /^(rx|tx|treatment|therapeutics?|therapy|prescription|discharge meds|meds to prescribe)\b\s*:?\s*(.*)$/i;
+  const HOMEH = /^(home|current|present|maintenance|previous|past|regular|usual|baseline)\s+(meds?|medications?|medicines?|drugs?)\b|^(maintenance|allerg(y|ies)|drug allergies)\s*:/i;
+  const DOSE = /\b\d+(?:[.,]\d+)?\s?(?:mg|mcg|µg|g|iu|ml|meq|units?|puffs?|tabs?|caps?|drops?|sachets?|nebules?)\b(?!\s*\/\s*(?:dl|l)\b)/i, LAB = /\d\s*(?:mg\s*\/\s*dl|g\s*\/\s*l|mmol\s*\/\s*l|meq\s*\/\s*l|µmol\s*\/\s*l|ml\s*\/\s*min|iu\s*\/\s*l)\b/i;
+  const STOP = /^(stop|stopped|hold|withhold|discontinue[d]?|d\/c|avoid|no more|not taking|off)\b/i, ADVICE = /^(advis|monitor|repeat|refer|follow|diet|explain|counsel|continue monitoring|request|for (?:cbc|ecg|cxr|2d)|low salt|exercise|return|watch)/i;
+  const scan = (text, open) => {   // open: the Plans box, where an unlabelled line with a dose is a new prescription
+    let mode = open ? 'open' : '', gap = false;
+    for (const raw of clean(text).split('\n')) {
+      let l = raw.trim(); if (!l) { gap = true; continue; }
+      if (HOMEH.test(l)) { mode = 'home'; if (DOSE.test(l)) held.push({ t: l, why: 'home / current medication' }); gap = false; continue; }
+      const h = HEAD.exec(l);
+      if (h) { mode = 'med'; gap = false; l = h[2].trim(); if (!l) continue; }
+      else if (/^[A-Za-z][A-Za-z &/-]{1,30}:/.test(l)) { mode = ''; const rest = l.replace(/^[^:]+:/, '').trim(); if (DOSE.test(rest) && !LAB.test(rest)) held.push({ t: l, why: 'under another heading' }); continue; }
+      l = l.replace(/^(?:[-*•]\s*|\d{1,2}[.)]\s+)+/, '').trim(); if (!l) continue;
+      for (const x of l.split(/\s*;\s*/).filter(Boolean)) {
+        const dose = DOSE.test(x) && !LAB.test(x);
+        if (STOP.test(x)) held.push({ t: x, why: 'stop / hold instruction' });
+        else if (ADVICE.test(x)) { if (dose) held.push({ t: x, why: 'reads as advice' }); }
+        else if (LAB.test(x) && !DOSE.test(x)) continue;
+        else if (mode === 'home') held.push({ t: x, why: 'home / current medication' });
+        else if (mode === 'med') { if (dose || !gap) (x.length > 160 ? held.push({ t: x, why: 'line is too long' }) : meds.push(x)); else held.push({ t: x, why: 'no dose, after a blank line' }); }
+        else if (mode === 'open') { if (dose) meds.push(x); else held.push({ t: x, why: 'no dose written' }); }
+        else if (dose) held.push({ t: x, why: 'in Others with no Tx: or Rx: heading' });
+        else if (held.length && held[held.length - 1].why.startsWith('in Others') && !gap && x.split(/\s+/).length <= 5) held.push({ t: x, why: 'in Others with no Tx: or Rx: heading' });   // e.g. "TMZ MR" right under "Epibloc 5 mg OD"
+      }
+      gap = false;
+    }
+  };
+  scan(n.others, false); if (n.tx) scan('Tx:\n' + n.tx, false); scan(n.plans, true);
+  const u = [...new Set(meds)];
+  return { meds: u, held: held.filter((x, i) => !u.includes(x.t) && held.findIndex(y => y.t === x.t) === i) };
 }
-const medLinesNow = () => { const t = document.getElementById('pw-meds'); return (t ? t.value : st.meds || '').split('\n').map(x => x.trim()).filter(Boolean).slice(0, NROWS); };
+const medLines = enc => medScan(enc).meds;
+/* Allergy check: same word, or same drug class. Not a complete interaction or cross-reactivity database. */
+const AL_CLASS=[
+ ['penicillin',/penicillin|amoxi|ampicillin|co-?amox|augmentin|oxacillin|cloxacillin|dicloxacillin|nafcillin|piperacillin|tazobactam|sultamicillin|sulbactam|ticarcillin|viamox/],
+ ['cephalosporin',/cephalosporin|\bcef|\bceph|fixbact/],
+ ['sulfonamide antibiotic',/\bsulfa\b|\bsulpha\b|sulfonamide|sulfameth|sulfadiaz|sulfasalaz|co-?trimox|bactrim/],
+ ['NSAID / aspirin',/nsaid|aspirin|acetylsalicylic|\basa\b|ibuprofen|mefenamic|naproxen|diclofenac|ketorolac|ketoprofen|celecoxib|etoricoxib|meloxicam|piroxicam|indomethacin|besprin|ecosprin|\bicox/],
+ ['macrolide',/macrolide|thromycin|zithromin/],
+ ['fluoroquinolone',/quinolone|floxacin|omnivox/],
+ ['tetracycline',/cycline/],
+ ['ACE inhibitor',/ace ?inhibitor|\bacei\b|(?:capto|enala|lisino|perindo|rami|quina|benaze|fosino|imida|trandola)pril/],
+ ['statin',/statins?\b|itorvaz|lustatin/],
+ ['opioid',/opioid|opiate|morphine|codeine|tramadol|oxycodone|fentanyl|belcetra/]];
+function allergyHits(line,al){
+  const n=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,''),a=n(al),l=n(line),out=[];
+  if(!l.trim()||!a.trim()||/^\s*(none|nil|nka|nkda|no known.*|wala|n\/a|-)\s*\.?\s*$/.test(a))return out;
+  const skip=new Set(['none','known','allergy','allergies','allergic','drug','drugs','rash','reaction','severe','mild','with','from','hives','swelling','anaphylaxis','angioedema','cough','acid','sodium','potassium','tablet','history','food','seafood','intolerance']);
+  const w=a.split(/[^a-z0-9]+/).filter(x=>x.length>=4&&!skip.has(x)).find(x=>l.includes(x.slice(0,Math.max(5,x.length-2))));
+  if(w)out.push('matches the allergy on file');
+  const hit=k=>AL_CLASS.find(c=>c[0]===k)[1];
+  if(!w)AL_CLASS.forEach(([k,re])=>{if(re.test(a)&&re.test(l))out.push('same class ('+k+') as the allergy on file')});
+  if(!out.length&&((hit('penicillin').test(a)&&hit('cephalosporin').test(l))||(hit('cephalosporin').test(a)&&hit('penicillin').test(l))))out.push('beta-lactam: possible cross-reactivity with the allergy on file');
+  return out;
+}
+
+function medCheck() {
+  const box = document.getElementById('pw-medcheck'); if (!box) return;
+  const p = S.rec.get(st.pid), ls = medLinesNow(), al = (p && p.allergies || '').trim(), left = (st.held || []).filter(h => !ls.includes(h.t));
+  const gn = l => { const w = (norm(l).match(/[a-z0-9]+/) || [''])[0]; const e = w.length >= 3 && formulary().find(x => (norm(x.it.gen).match(/[a-z0-9]+/) || [''])[0] === w); return e ? ' ' + e.it.gname : ''; };
+  const hits = ls.flatMap(l => allergyHits(l + gn(l), al).map(t => `<b>ALLERGY: ${escx(l)}</b> ${escx(t)} (${escx(al)}).`));
+  box.innerHTML = (hits.length ? `<div class="banner bad"><div>${hits.join('<br>')}</div></div>` : '')
+    + (p && !al ? '<div class="banner warn"><div>No allergy information is recorded for this patient. Ask, then record it (write “None” if none).</div></div>' : '')
+    + (ls.length > 40 ? '<div class="banner bad"><div><b>More than 40 medicines.</b> The Pad takes 40 (4 pages). Shorten the list.</div></div>' : ls.length > NROWS ? `<div class="banner ok"><div><b>${ls.length} medicines:</b> the Pad will make ${Math.ceil(ls.length / NROWS)} prescription pages in one PDF. Sign each page.</div></div>` : '')
+    + (left.length ? `<div class="banner warn"><div><b>Not carried over (${left.length}). Tap Add for any you want on the prescription:</b>${left.map(h => `<div class="row" style="margin-top:6px"><button class="btn sm" type="button" data-act="med-add" data-t="${esc(h.t)}">Add</button><span class="sm"><b>${escx(h.t)}</b> <span class="mut">(${escx(h.why)})</span></span></div>`).join('')}</div></div>` : '');
+}
+const medLinesNow = () => { const t = document.getElementById('pw-meds'); return (t ? t.value : st.meds || '').split('\n').map(x => x.trim()).filter(Boolean); };
 function mcpText() {
   const p = S.rec.get(st.pid), v = st.v;
   return 'MCPEMR1\n' + JSON.stringify({ n: v.name || '', a: v.age || '', s: v.sex || '', ad: v.address || '', fu: v.follow || '', rx: medLinesNow(), dx: [v.diagnosis_1, v.diagnosis_2].filter(Boolean), al: p && p.allergies ? p.allergies : '' });
@@ -715,7 +766,7 @@ function showSections() {
   scaleSheets();
 }
 function resetState() {
-  st.v = {}; st.k = {}; st.rows = Array.from({ length: NROWS }, () => ({ m: null })); st.sel = 0; st.meds = ''; st.pid = ''; st.rxId = ''; st.certId = ''; st.refId = '';
+  st.v = {}; st.k = {}; st.rows = Array.from({ length: NROWS }, () => ({ m: null })); st.sel = 0; st.meds = ''; st.held = []; st.pid = ''; st.rxId = ''; st.certId = ''; st.refId = '';
   st.v.date = disp(new Date());
 }
 function initPatient(pid, encId) {
@@ -727,7 +778,7 @@ function initPatient(pid, encId) {
     const n = normEnc(enc), dx = lines(n.dx).filter((x, i, a) => !a.slice(0, i + 1).some(y => /^differential/i.test(y)));   // working Dx only, not the AI differential
     if (dx[0]) st.v.diagnosis_1 = dx[0].slice(0, 120); if (dx[1]) st.v.diagnosis_2 = dx[1].slice(0, 120);
     if (enc.date) st.v.date_seen = disp(new Date(enc.date + 'T00:00'));
-    st.meds = medLines(enc).join('\n');
+    const sc = medScan(enc); st.meds = sc.meds.join('\n'); st.held = sc.held;
     if (n.fuOn && n.fu && n.fu >= today()) st.v.follow = disp(new Date(n.fu + 'T00:00'));
   }
 }
@@ -754,16 +805,16 @@ async function mount(q) {
   ['rx', 'cert', 'ref'].forEach(renderSheet);
   if (!st.v.control_no || !st.auto) refreshControl(); else setValue('control_no', st.v.control_no);
   fillPatientList();
-  const mt = document.getElementById('pw-meds'); if (mt) { mt.value = st.meds || ''; mt.addEventListener('input', () => { st.meds = mt.value; }); }
+  const mt = document.getElementById('pw-meds'); if (mt) { mt.value = st.meds || ''; mt.addEventListener('input', () => { st.meds = mt.value; medCheck(); }); }
   const pt = document.getElementById('pw-pt'); if (st.pid) pt.value = pname(S.rec.get(st.pid)) + (S.rec.get(st.pid).dob ? ' · ' + age(S.rec.get(st.pid).dob) : '');
-  pt.addEventListener('change', () => { const x = findPatient(pt.value); if (x) { initPatient(x.id); remountSheets(); const m = document.getElementById('pw-meds'); if (m) m.value = st.meds || ''; } else if (!pt.value.trim() && st.pid) { initPatient(''); remountSheets(); } });
+  pt.addEventListener('change', () => { const x = findPatient(pt.value); if (x) { initPatient(x.id); remountSheets(); const m = document.getElementById('pw-meds'); if (m) m.value = st.meds || ''; medCheck(); } else if (!pt.value.trim() && st.pid) { initPatient(''); remountSheets(); } });
   document.getElementById('pw-signer').value = String(st.signer);
   document.getElementById('pw-signer').addEventListener('change', e => { st.signer = +e.target.value; try { localStorage.setItem('emr:signer', String(st.signer)); } catch { } ['cert', 'ref'].forEach(renderSheet); });
   $$('#pw-root [data-pk]').forEach(i => i.addEventListener('change', () => { pick[i.dataset.pk] = i.checked; showSections(); }));
   ['pw-meals', 'pw-qty', 'pw-days', 'pw-timing'].forEach(id => document.getElementById(id).addEventListener(id === 'pw-meals' ? 'change' : 'input', toolChange));
   document.getElementById('pw-fudate').addEventListener('change', e => { if (e.target.value) setValue('follow', disp(new Date(e.target.value + 'T00:00'))); });
   document.getElementById('pw-tiles').innerHTML = tiles();
-  showSections(); syncTools(); alerts();
+  showSections(); syncTools(); alerts(); medCheck();
 }
 function remountSheets() {
   ['rx', 'cert', 'ref'].forEach(renderSheet); refreshControl();
@@ -774,13 +825,15 @@ function remountSheets() {
 /* ================= actions ================= */
 Object.assign(ACTIONS, {
   'pw-save': () => savePdf(),
+  'med-add': el => { const t = document.getElementById('pw-meds'); t.value = (t.value.trim() ? t.value.trim() + '\n' : '') + el.dataset.t; st.meds = t.value; medCheck(); },
   'mcp-open': () => {
+    if (medLinesNow().length > 40) { toast('The Pad takes up to 40 medicines. Shorten the list first.', 7000); return; }
     const t = mcpText();
     window.open(MCP_URL, '_blank', 'noopener');
     (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Patient block copied. In the Pad tap “From EMR” and paste.', 8000),
       () => dialog(`<h2 style="margin-top:0">Copy this into the Pad</h2><p class="sm">Your browser blocked automatic copying. Select all, copy, then in the Pad tap <b>From EMR</b> and paste.</p><textarea id="mcp-manual" rows="6" readonly>${esc(t)}</textarea><div class="row" style="margin-top:10px"><button class="btn" data-act="close-dlg">Close</button></div>`));
   },
-  'pw-new': () => { resetState(); const pt = document.getElementById('pw-pt'); if (pt) pt.value = ''; const mm = document.getElementById('pw-meds'); if (mm) mm.value = ''; remountSheets(); toast('Cleared. Nothing was saved.'); },
+  'pw-new': () => { resetState(); const pt = document.getElementById('pw-pt'); if (pt) pt.value = ''; const mm = document.getElementById('pw-meds'); if (mm) mm.value = ''; remountSheets(); medCheck(); toast('Cleared. Nothing was saved.'); },
   'pw-mode': async el => { await saveSettings({ mode: el.dataset.mode }); $$('#pw-root [data-act=pw-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === el.dataset.mode))); toast(el.dataset.mode === 'stock' ? 'Pre-printed stock: only typed text is printed' : 'Full pad: letterhead and lines are printed'); },
   'pw-today': () => setValue('date', disp(new Date())),
   'pw-clearrow': () => clearRow(st.sel),
@@ -825,5 +878,5 @@ Object.assign(SUBMITS, {
   },
 });
 
-window.PADWB = { html, mount, settingsCard, nextControl, _t: { parseQuery, search, formulary, nextControl, pageContent, buildPdf, st, LAYOUT, parseDisp, quickFill, fillRow, genRow, savePdf, persist } };
+window.PADWB = { html, mount, settingsCard, nextControl, _t: { medScan, allergyHits, parseQuery, search, formulary, nextControl, pageContent, buildPdf, st, LAYOUT, parseDisp, quickFill, fillRow, genRow, savePdf, persist } };
 })();

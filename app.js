@@ -5,7 +5,7 @@
      they leave the app, then handed to the OS share sheet (Save to Files -> iCloud Drive) or downloaded.
    - Import merges per record (newest updatedAt wins) or replaces everything. */
 
-const VERSION = '0.8.0', SCHEMA = 1, KDF_ITER = 600000, MAGIC = 'EMRBAK';
+const VERSION = '1.0.1', SCHEMA = 1, KDF_ITER = 600000, MAGIC = 'EMRBAK';
 const TYPES = ['patient', 'encounter', 'preop', 'rx', 'cert', 'appt'];
 
 /* ---------- helpers ---------- */
@@ -82,6 +82,7 @@ async function saveRec(type, data, id) {
   const rec = { ...(prev || {}), ...data, id: id || uid(), type, dev: S.deviceId };
   rec.createdAt = prev?.createdAt || Date.now();
   rec.updatedAt = Math.max(Date.now(), (prev?.updatedAt || 0) + 1);
+  SAFETY.withHistory(prev, rec);
   await idb.put('records', rec);
   S.rec.set(rec.id, rec);
   onChange();
@@ -222,8 +223,8 @@ function planMerge(payload) {
     if (!r || typeof r.id !== 'string' || !TYPES.includes(r.type) || typeof r.updatedAt !== 'number') { st.bad++; continue; }
     const cur = S.rec.get(r.id);
     if (!cur) { st.new++; apply.push(r); }
-    else if (r.updatedAt > cur.updatedAt) { st.newer++; apply.push(r); }
-    else if (r.updatedAt < cur.updatedAt) st.older++; else st.same++;
+    else if (r.updatedAt > cur.updatedAt) { st.newer++; apply.push(SAFETY.mergeKeep(r, cur)); }
+    else if (r.updatedAt < cur.updatedAt) { st.older++; const k = SAFETY.mergeKeep(cur, r); if (k !== cur) apply.push(k); } else st.same++;
   }
   const settings = payload.settings && (payload.settings.updatedAt || 0) > (S.settings.updatedAt || 0) ? payload.settings : null;
   return { st, apply, settings };
@@ -318,8 +319,8 @@ function refreshBanner() { const b = $('#banner'); if (b) b.innerHTML = bannerHT
 
 function shell(active, main) {
   const L = (h, k, ico, t) => `<a href="#/${h}" class="${active === k ? 'on' : ''}"><b>${ico}</b>${t}</a>`;
-  return `<div class="app"><nav class="nav"><div class="brand">Clinic EMR</div>${L('', 'today', '▦', 'Calendar')}${L('patients', 'patients', '☰', 'Patients')}${L('print', 'print', '⎙', 'Print')}${L('settings', 'settings', '☁', 'Backup')}</nav>
-  <main><div id="banner">${bannerHTML()}</div>${main}</main></div>`;
+  return `<div class="app"><nav class="nav"><div class="brand">Clinic EMR <span class="ver">v${VERSION}</span></div>${L('', 'today', '▦', 'Calendar')}${L('patients', 'patients', '☰', 'Patients')}${L('print', 'print', '⎙', 'Print')}${L('settings', 'settings', '☁', 'Backup')}</nav>
+  <main><div class="vertop">Clinic EMR v${VERSION}</div><div id="banner">${bannerHTML()}</div>${main}</main></div>`;
 }
 
 
@@ -354,9 +355,9 @@ function remindDlg(ids) {
     const p = S.rec.get(a.pid), num = phPhone(p && p.phone), nm = p ? pname(p) : (a.walkin || '(no name)');
     const txt = remindText(a);
     return `<div class="card" data-rid="${a.id}"><div class="row sp"><b>${esc(nm)}</b><span class="sm mut">${esc(fmtDate(a.date))}${a.time ? ' ' + esc(a.time) : ''}${a.remindedAt ? ' · reminded ' + esc(ago(a.remindedAt)) : ''}</span></div>
-      ${num ? `<div class="sm mut">+${num}</div>` : `<div class="sm" style="color:var(--bad)">${p && p.phone ? 'This number is not a valid Philippine mobile number: ' + esc(p.phone) : 'No mobile number on file.'} Add it in the patient record.</div>`}
+      ${num ? `<div class="sm mut">+${num}${p.messenger ? ' · Messenger: ' + esc(p.messenger) : ''}</div>` : `<div class="sm" style="color:var(--bad)">${p && p.messenger ? 'Messenger: ' + esc(p.messenger) : (p && p.phone ? 'This number is not a valid Philippine mobile number: ' + esc(p.phone) : 'No mobile number on file.') + ' Add it in the patient record.'}</div>`}
       <textarea rows="4" data-rtext>${esc(txt)}</textarea>
-      <div class="row" style="margin-top:6px">${num ? `<button class="btn primary sm" data-act="remind-go" data-via="sms" data-id="${a.id}" data-n="${num}">Text message</button><button class="btn sm" data-act="remind-go" data-via="wa" data-id="${a.id}" data-n="${num}">WhatsApp</button><button class="btn sm" data-act="remind-go" data-via="viber" data-id="${a.id}" data-n="${num}">Viber</button>` : ''}<button class="btn sm" data-act="remind-go" data-via="copy" data-id="${a.id}" data-n="${num}">Copy text</button></div></div>`;
+      <div class="row" style="margin-top:6px">${p && p.messenger ? `<button class="btn primary sm" data-act="remind-go" data-via="msgr" data-id="${a.id}" data-n="${esc(p.messenger)}">Messenger</button>` : ''}${num ? `<button class="btn ${p && p.messenger ? '' : 'primary '}sm" data-act="remind-go" data-via="sms" data-id="${a.id}" data-n="${num}">Text message</button><button class="btn sm" data-act="remind-go" data-via="wa" data-id="${a.id}" data-n="${num}">WhatsApp</button><button class="btn sm" data-act="remind-go" data-via="viber" data-id="${a.id}" data-n="${num}">Viber</button>` : ''}<button class="btn sm" data-act="remind-go" data-via="copy" data-id="${a.id}" data-n="${num}">Copy text</button></div></div>`;
   }).join('');
   dialog(`<h2 style="margin-top:0">Appointment reminders</h2><p class="sm mut">The message has the date and time only: no diagnosis, no clinical details. It opens in your own Messages, WhatsApp or Viber and you tap Send; nothing is sent from this app. Contact only patients who gave you their number for this purpose (RA 10173). Edit the text if you wish.</p>${rows || '<p>No appointments to remind.</p>'}<div class="row" style="margin-top:10px"><button class="btn" data-act="close-dlg">Close</button></div>`);
 }
@@ -375,14 +376,14 @@ function todayView(d) {
     return `<div class="item"><div><div class="t">${esc(a.time || '--:--')} · ${nm}</div><div class="sm mut">${esc(a.reason || '')}${a.remindedAt ? ' · <span class="chip ok">reminded ' + esc(ago(a.remindedAt)) + '</span>' : ''}</div>${fuPlan(a)}</div>
       <div class="row"><span class="chip ${cls}">${esc(a.status || 'scheduled')}</span>
       ${a.status !== 'done' ? `<button class="btn sm" data-act="appt-status" data-id="${a.id}" data-s="done">Done</button>` : ''}
-      ${a.status !== 'done' && p && p.phone ? `<button class="btn sm" data-act="remind" data-id="${a.id}">✉ Remind</button>` : ''}<a class="btn sm" href="#/appt/${a.id}">Edit</a></div></div>`;
+      ${a.status !== 'done' && p && (p.phone || p.messenger) ? `<button class="btn sm" data-act="remind" data-id="${a.id}">✉ Remind</button>` : ''}<a class="btn sm" href="#/appt/${a.id}">Edit</a></div></div>`;
   }).join('');
   const stats = `${list('patient').length} patients · ${list('encounter').length} encounters`;
   return `<div class="row sp"><h1>${d === today() ? 'Today' : fmtDate(d)}</h1><a class="btn primary" href="#/appt/new?d=${d}">+ Appointment</a></div>
   <div class="row" style="margin-bottom:10px"><a class="btn sm" href="#/?d=${addDays(d, -1)}">‹ Day</a><a class="btn sm" href="#/">Today</a><a class="btn sm" href="#/?d=${addDays(d, 1)}">Day ›</a><span class="mut sm">${fmtDate(d)}</span></div>
   ${monthGrid(d)}
   <h2>${appts.length} appointment${appts.length === 1 ? '' : 's'} on ${fmtDate(d)}${appts.filter(a => a.reason === 'Follow-up').length ? ` <span class="mut sm">(${appts.filter(a => a.reason === 'Follow-up').length} follow-up)</span>` : ''}</h2>
-  ${appts.some(a => a.status !== 'done') ? `<div class="row" style="margin-bottom:8px"><button class="btn" data-act="remind-day" data-d="${d}">✉ Remind this day's patients (${appts.filter(a => a.status !== 'done').length})</button></div>` : ''}
+  ${appts.some(a => a.status !== 'done') ? `<div class="row" style="margin-bottom:8px"><button class="btn" data-act="remind-day" data-d="${d}">✉ Remind this day's patients (${appts.filter(a => a.status !== 'done').length})</button><button class="btn" data-act="remind-list" data-d="${d}">Send list to secretary</button></div>` : ''}
   <div class="card">${rows || '<p class="mut" style="margin:.3rem 0">No appointments for this day.</p>'}</div>
   <p class="mut sm">${stats}</p>`;
 }
@@ -409,6 +410,7 @@ function patientForm(id) {
   <form data-submit="patient" data-id="${id || ''}" class="fgrid">
     <div class="grid w2">${fld('Last name', 'last', p.last, { req: 1 })}${fld('First name', 'first', p.first, { req: 1 })}${fld('Middle name', 'middle', p.middle)}</div>
     <div class="grid">${sel('Sex', 'sex', p.sex || 'F', [['F', 'Female'], ['M', 'Male']])}${fld('Date of birth', 'dob', p.dob, { type: 'date' })}${fld('Mobile', 'phone', p.phone, { type: 'tel' })}</div>
+    <div class="grid">${fld('Messenger name or link (for reminders)', 'messenger', p.messenger)}</div>
     ${fld('Address', 'address', p.address)}
     ${fld('PhilHealth no. (optional)', 'philhealth', p.philhealth)}
     ${fld('Allergies / drug intolerances', 'allergies', p.allergies, { ph: 'e.g. Penicillin (rash). Leave blank if none known' })}
@@ -441,7 +443,8 @@ function patientView(id) {
   <div style="margin-top:6px">${p.allergies ? `<span class="allergy">Allergies: ${esc(p.allergies)}</span>` : '<span class="mut sm">No allergies recorded</span>'}</div>
   ${blk('Comorbidities', p.comorbid)}${blk('Current medications', p.meds)}${blk('Notes', p.notes)}</div>
   <div class="row" style="margin-bottom:12px"><a class="btn primary" href="#/encounter/new?p=${id}">+ Visit</a><a class="btn" href="#/preop/new?p=${id}">+ Preop</a><a class="btn" href="#/print?p=${id}">⎙ Mercado Clinic Pad / Print</a><a class="btn" href="#/appt/new?p=${id}">+ Appt</a></div>
-  <h2>Timeline</h2><div class="card">${rows || '<p class="mut" style="margin:.3rem 0">No records yet.</p>'}</div>`;
+  ${SAFETY.patientNote(id)}
+  <h2>Timeline</h2><div class="card">${rows || '<p class="mut" style="margin:.3rem 0">No records yet.</p>'}</div>${SAFETY.historyHTML(p)}`;
 }
 
 /* ----- encounter ----- */
@@ -476,7 +479,7 @@ function prevSummary(pid, date, exceptId, max = 4, full = false) {
 }
 function encounterForm(r, p) {
   const n = normEnc(r), dt = r.date || today();
-  if (!r.id) {
+  if (!r.id && !r._draft) {
     if (!n.pmh && p.comorbid) n.pmh = p.comorbid; // prefilled from the patient record; edit freely
     if (S.settings.autoPrev !== false) { const ps = prevSummary(p.id, dt, ''); if (ps) n.others = prevBlock(ps) + (n.others || ''); }
   }
@@ -753,6 +756,7 @@ function settingsView() {
       <p class="sm mut" style="margin:0">Left blank, a number is simply not printed. Nothing is filled in for you.</p>
       <div><button class="btn primary" type="submit">Save letterhead</button></div>
     </form></div>
+  ${SAFETY.card()}
   ${PADWB.settingsCard()}
   ${window.CLAUDEAI ? CLAUDEAI.card() : ''}
   <div class="card"><h2 style="margin-top:0">This device</h2>
@@ -955,7 +959,8 @@ function recordView(type, id, q) {
   const pid = r.pid || q.get('p'), p = S.rec.get(pid);
   if (type === 'appt') return apptForm(r, p, q.get('d'));
   if (!p) return '<p>Patient not found.</p>';
-  return { encounter: encounterForm, preop: preopForm, rx: rxForm, cert: certForm }[type](r, p);
+  const d = ['encounter', 'preop'].includes(type) ? SAFETY.forRec(type, r.id, pid) : null, rr = d ? { ...r, ...d.data, id: r.id, _draft: true } : r;
+  return (d ? SAFETY.banner(d, 'draft:' + type + ':' + (r.id || 'new-' + pid), r) : '') + { encounter: encounterForm, preop: preopForm, rx: rxForm, cert: certForm }[type](rr, p) + SAFETY.historyHTML(r);
 }
 function route(parts, q) {
   const [a, b, c] = parts;
@@ -968,6 +973,8 @@ function route(parts, q) {
   return ['today', '<p>Page not found.</p>'];
 }
 function render() {
+  if (SAFETY.isLocked()) { $('#app').innerHTML = SAFETY.lockHTML(); return; }
+  SAFETY.capture();
   const [path, qs] = location.hash.slice(1).split('?');
   let active = 'today', main;
   try { [active, main] = route(path.split('/').filter(Boolean), new URLSearchParams(qs || '')); }
@@ -975,6 +982,7 @@ function render() {
   $('#app').innerHTML = shell(active, main);
   window.scrollTo(0, 0);
   const lf = $('form[data-live]'); if (lf) LIVE[lf.dataset.live]?.(lf);
+  SAFETY.watch(lf && ['encounter', 'preop'].includes(lf.dataset.live) ? lf : null);
   if (active === 'print') PADWB.mount(new URLSearchParams(qs || '')).catch(e => { console.error(e); toast('Print page error: ' + e.message, 7000); });
 }
 
@@ -988,21 +996,26 @@ const after = async (f, rec, e, backHash) => {
 const SUBMITS = {
   async patient(f) {
     const o = getForm(f), id = f.dataset.id || undefined;
+    if (o.dob && (o.dob > today() || o.dob < '1900-01-01')) { toast('Check the date of birth: ' + fmtDate(o.dob) + (o.dob > today() ? ' is in the future.' : ' is too early.'), 7000); f.elements.dob.focus(); return; }
+    if (o.dob === today() && !f._dobOK) { confirmDlg('The date of birth is today. Is this a newborn?', 'Yes, save', () => { f._dobOK = true; f.requestSubmit(); }, false); return; }
     const rec = await saveRec('patient', o, id);
     location.hash = '#/patient/' + rec.id; toast('Saved');
   },
   async encounter(f, e) {
     const o = getForm(f), id = f.dataset.id || undefined;
     const fuOn = !!o.fuOn && !!o.fu;
+    if (fuOn && o.fu <= o.date) { toast('The follow-up date must be after the visit date.', 7000); f.elements.fu.focus(); return; }
     const rec = await saveRec('encounter', { ...o, fuOn, fu: fuOn ? o.fu : '', tx: '', pid: f.dataset.pid }, id);   // Tx lives in Plans (Therapeutics); Differential and Plans have their own boxes since v0.6
     const aid = 'ap_' + rec.id, ex = S.rec.get(aid);
     if (fuOn) await saveRec('appt', { pid: rec.pid, date: rec.fu, time: ex?.time || '', reason: 'Follow-up', status: ex?.status || 'scheduled', deleted: false }, aid);
     else if (ex && !ex.deleted) await saveRec('appt', { deleted: true }, aid);
+    await SAFETY.saved(f);
     await after(f, rec, e, '#/patient/' + rec.pid);
   },
   async preop(f, e) {
     const o = preopFromForm(f), id = f.dataset.id || undefined;
     const rec = await saveRec('preop', { ...o, pid: f.dataset.pid }, id);
+    await SAFETY.saved(f);
     await after(f, rec, e, '#/patient/' + rec.pid);
   },
   async rx(f, e) {
@@ -1074,10 +1087,26 @@ const ACTIONS = {
   },
   'del-row': el => { const f = el.closest('form'); el.closest('.row-el').remove(); if (f?.dataset.live) LIVE[f.dataset.live](f); },
   'remind': el => remindDlg([el.dataset.id]),
+  'remind-list': el => {
+    const d = el.dataset.d, items = activeAppts().filter(a => a.date === d && a.status !== 'done').sort((a, b) => (a.time || '99').localeCompare(b.time || '99'));
+    const head = `Appointment reminders for ${new Date(d + 'T00:00').toLocaleDateString('en-PH', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}`;
+    const lines = items.map((a, i) => { const p = S.rec.get(a.pid), nm = p ? pname(p) : (a.walkin || '(no name)'); return `${i + 1}. ${nm}${p && p.messenger ? ' (Messenger: ' + p.messenger + ')' : ''}${p && phPhone(p.phone) ? ' (+' + phPhone(p.phone) + ')' : ''} — ${a.time || 'no time set'}, ${apptLabel(a)}`; });
+    const sample = items[0] ? remindText({ ...items[0], pid: '' }).replace(/^Good day[^!]*!/, 'Good day [first name]!') : '';
+    const txt = `${head}\n\n${lines.join('\n') || '(none)'}\n\nMessage to send (use each patient's time from the list above):\n${sample}`;
+    dialog(`<h2 style="margin-top:0">Reminder list for your secretary</h2><p class="sm mut">Names, Messenger and time only: no diagnosis. Send it through your own secure channel and ask her to delete it after use (RA 10173).</p><textarea id="rl-text" rows="12" readonly>${esc(txt)}</textarea><div class="row" style="margin-top:10px"><button class="btn primary" data-act="rl-copy">Copy</button>${navigator.share ? '<button class="btn" data-act="rl-share">Share…</button>' : ''}<button class="btn" data-act="close-dlg">Close</button></div>`);
+  },
+  'rl-copy': async () => { const t = $('#rl-text').value; try { await navigator.clipboard.writeText(t); toast('List copied.'); } catch { $('#rl-text').select(); toast('Select all and copy.'); } },
+  'rl-share': async () => { try { await navigator.share({ title: 'Appointment reminders', text: $('#rl-text').value }); } catch { } },
   'remind-day': el => remindDlg(activeAppts().filter(a => a.date === el.dataset.d && a.status !== 'done').sort((a, b) => (a.time || '99').localeCompare(b.time || '99')).map(a => a.id)),
   'remind-go': async el => {
     const card = el.closest('[data-rid]'), txt = card.querySelector('[data-rtext]').value, n = el.dataset.n, via = el.dataset.via, enc = encodeURIComponent(txt);
-    if (via === 'copy') { try { await navigator.clipboard.writeText(txt); toast('Text copied.'); } catch { card.querySelector('[data-rtext]').select(); toast('Select all and copy it.'); } }
+    if (via === 'msgr') {
+      try { await navigator.clipboard.writeText(txt); } catch { card.querySelector('[data-rtext]').select(); }
+      const m = n.trim(), isUrl = /^(https?:\/\/)?((www\.)?(m\.me|messenger\.com\/t|facebook\.com|fb\.com|fb\.me)\/)/i.test(m);
+      toast(isUrl ? 'Text copied. Paste it in the chat that opens.' : 'Text copied. In Messenger, search “' + m + '” and paste.', 7000);
+      const a = document.createElement('a'); a.href = isUrl ? (/^https?:/i.test(m) ? m : 'https://' + m) : 'https://www.messenger.com/'; a.target = '_blank'; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove();
+    }
+    else if (via === 'copy') { try { await navigator.clipboard.writeText(txt); toast('Text copied.'); } catch { card.querySelector('[data-rtext]').select(); toast('Select all and copy it.'); } }
     else {
       if (via === 'viber') { try { await navigator.clipboard.writeText(txt); } catch { } toast('Text copied. Paste it in the Viber chat that opens.', 6000); }
       const url = via === 'sms' ? `sms:+${n}?&body=${enc}` : via === 'wa' ? `https://wa.me/${n}?text=${enc}` : `viber://chat?number=%2B${n}`;
@@ -1091,6 +1120,7 @@ const ACTIONS = {
     const r = S.rec.get(el.dataset.id);
     confirmDlg('Delete this record? It is removed from all lists and from the next backup.', 'Delete', async () => {
       await saveRec(r.type, { deleted: true }, r.id);
+      const lf = $('form[data-live]'); if (lf && lf.dataset.id === r.id) await SAFETY.saved(lf);
       if (r.type === 'encounter') { const a = S.rec.get('ap_' + r.id); if (a && !a.deleted) await saveRec('appt', { deleted: true }, a.id); }
       location.hash = r.type === 'patient' ? '#/patients' : r.pid ? '#/patient/' + r.pid : '#/'; toast('Deleted');
     });
@@ -1169,7 +1199,7 @@ const ACTIONS = {
 SUBMITS.wipe = async f => {
   if (getForm(f).w !== 'ERASE') return;
   await idb.clear('records'); await idb.clear('meta');
-  S.rec = new Map(); S.bkDir = null; S.settings = { ...DEFAULT_SETTINGS }; S.vault = null; S.lastBackupAt = 0; S.prepared = null;
+  S.rec = new Map(); S.bkDir = null; S.settings = { ...DEFAULT_SETTINGS }; S.vault = null; S.lastBackupAt = 0; S.prepared = null; SAFETY.forget();
   S.deviceId = uid(); await setMeta('device', S.deviceId);
   closeDialog(); location.hash = '#/'; render(); toast('Device erased.');
 };
@@ -1212,6 +1242,8 @@ $('#dlg').addEventListener('close', () => { $('#dlg').innerHTML = ''; });
 
 /* ---------- init ---------- */
 (async function init() {
+  // Wait until pad.js and claude.js have loaded too: the Backup and Print pages need them.
+  if (document.readyState === 'loading') await new Promise(r => document.addEventListener('DOMContentLoaded', r, { once: true }));
   try {
     await idb.open();
     (await idb.all('records')).forEach(r => S.rec.set(r.id, r));
@@ -1226,6 +1258,7 @@ $('#dlg').addEventListener('close', () => { $('#dlg').innerHTML = ''; });
     $('#app').innerHTML = `<main><h1>Storage unavailable</h1><p class="err">${esc(e.message)}</p><p>This browser blocked local storage (private browsing?). Open the app in a normal window.</p></main>`;
     return;
   }
+  SAFETY.install(); await SAFETY.load();
   addEventListener('hashchange', render);
   render(); schedulePrepare();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => { });
