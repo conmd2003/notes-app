@@ -5,7 +5,7 @@
      they leave the app, then handed to the OS share sheet (Save to Files -> iCloud Drive) or downloaded.
    - Import merges per record (newest updatedAt wins) or replaces everything. */
 
-const VERSION = '1.0.1', SCHEMA = 1, KDF_ITER = 600000, MAGIC = 'EMRBAK';
+const VERSION = '1.1.0', SCHEMA = 1, KDF_ITER = 600000, MAGIC = 'EMRBAK';
 const TYPES = ['patient', 'encounter', 'preop', 'rx', 'cert', 'appt'];
 
 /* ---------- helpers ---------- */
@@ -136,8 +136,8 @@ async function encryptBackup(json, v) {
   return JSON.stringify({ magic: MAGIC, v: 1, kdf: 'PBKDF2-SHA256', iter: v.iter, salt: b64(v.salt), iv: e.iv, ct: e.ct });
 }
 async function decryptBackup(text, pass) {
-  let env; try { env = JSON.parse(text); } catch { throw new Error('This file is not a Clinic EMR backup.'); }
-  if (env.magic !== MAGIC || env.v !== 1 || !env.salt || !env.iv || !env.ct) throw new Error('This file is not a Clinic EMR backup.');
+  let env; try { env = JSON.parse(text); } catch { throw new Error('This file is not an MMC EMR backup.'); }
+  if (env.magic !== MAGIC || env.v !== 1 || !env.salt || !env.iv || !env.ct) throw new Error('This file is not an MMC EMR backup.');
   if (!Number.isInteger(env.iter) || env.iter < 100000 || env.iter > 5000000) throw new Error('Unsupported key-derivation settings in file.');
   const salt = unb64(env.salt), key = await deriveKey(pass, salt, env.iter);
   let plain; try { plain = await aesDec(key, env.iv, env.ct); } catch { throw new Error('Wrong passphrase, or the file is damaged.'); }
@@ -204,7 +204,7 @@ async function doBackup(forceDownload = false) {
   const touch = navigator.maxTouchPoints > 0;
   if (!forceDownload && touch && navigator.canShare && navigator.canShare({ files: [file] })) {
     try {
-      await navigator.share({ files: [file], title: 'Clinic EMR backup' });
+      await navigator.share({ files: [file], title: 'MMC EMR backup' });
       await markBackedUp(pb.builtAt);
       toast('Backup shared. Make sure you chose Save to Files > iCloud Drive.');
       return;
@@ -304,7 +304,7 @@ const fld = (label, name, val = '', o = {}) => `<label class="f ${o.cls || ''}">
   : `<input name="${name}" type="${o.type || 'text'}" value="${esc(val)}"${o.ph ? ` placeholder="${esc(o.ph)}"` : ''}${o.req ? ' required' : ''}${o.attrs ? ' ' + o.attrs : ''}>`}</label>`;
 const sel = (label, name, val, opts) => `<label class="f"><span>${esc(label)}</span><select name="${name}">${opts.map(x => { const [v, t] = Array.isArray(x) ? x : [x, x]; return `<option value="${esc(v)}"${v === val ? ' selected' : ''}>${esc(t)}</option>`; }).join('')}</select></label>`;
 const chk = (label, name, on) => `<label class="chk"><input type="checkbox" name="${name}"${on ? ' checked' : ''}><span>${label}</span></label>`;
-const ptBar = p => p ? `<div class="ptbar"><a href="#/patient/${p.id}"><b>${esc(pname(p))}</b></a> · ${esc(age(p.dob))} ${esc(p.sex || '')}${p.allergies ? ` · <span class="allergy">Allergies: ${esc(p.allergies)}</span>` : ''}</div>` : '';
+const ptBar = p => p ? `<div class="ptbar"><a href="#/patient/${p.id}"><b>${esc(pname(p))}</b></a> · ${esc(age(p.dob))} ${esc(p.sex || '')}${p.allergies ? ` · <span class="${/^\s*(none|nil|nka|nkda|no known.*|wala|n\/a)\.?\s*$/i.test(p.allergies) ? 'mut' : 'allergy'}">Allergies: ${esc(p.allergies)}</span>` : ''}</div>` : '';
 const getForm = f => { const fd = new FormData(f), o = {}; for (const k of new Set(fd.keys())) { const all = fd.getAll(k); o[k] = all.length > 1 ? all : all[0]; } return o; };
 const arr = v => v === undefined ? [] : Array.isArray(v) ? v : [v];
 
@@ -317,11 +317,7 @@ function bannerHTML() {
 }
 function refreshBanner() { const b = $('#banner'); if (b) b.innerHTML = bannerHTML(); }
 
-function shell(active, main) {
-  const L = (h, k, ico, t) => `<a href="#/${h}" class="${active === k ? 'on' : ''}"><b>${ico}</b>${t}</a>`;
-  return `<div class="app"><nav class="nav"><div class="brand">Clinic EMR <span class="ver">v${VERSION}</span></div>${L('', 'today', '▦', 'Calendar')}${L('patients', 'patients', '☰', 'Patients')}${L('print', 'print', '⎙', 'Print')}${L('settings', 'settings', '☁', 'Backup')}</nav>
-  <main><div class="vertop">Clinic EMR v${VERSION}</div><div id="banner">${bannerHTML()}</div>${main}</main></div>`;
-}
+const shell = (active, main) => UI.shell(active, main);
 
 
 /* ---------- calendar (month grid with counts; tap a day for its list) ---------- */
@@ -380,7 +376,7 @@ function todayView(d) {
   }).join('');
   const stats = `${list('patient').length} patients · ${list('encounter').length} encounters`;
   return `<div class="row sp"><h1>${d === today() ? 'Today' : fmtDate(d)}</h1><a class="btn primary" href="#/appt/new?d=${d}">+ Appointment</a></div>
-  <div class="row" style="margin-bottom:10px"><a class="btn sm" href="#/?d=${addDays(d, -1)}">‹ Day</a><a class="btn sm" href="#/">Today</a><a class="btn sm" href="#/?d=${addDays(d, 1)}">Day ›</a><span class="mut sm">${fmtDate(d)}</span></div>
+  <div class="row" style="margin-bottom:10px"><a class="btn sm" href="#/?d=${addDays(d, -1)}">‹ Day</a><a class="btn sm" href="#/?d=${today()}">Today</a><a class="btn sm" href="#/?d=${addDays(d, 1)}">Day ›</a><span class="mut sm">${fmtDate(d)}</span></div>
   ${monthGrid(d)}
   <h2>${appts.length} appointment${appts.length === 1 ? '' : 's'} on ${fmtDate(d)}${appts.filter(a => a.reason === 'Follow-up').length ? ` <span class="mut sm">(${appts.filter(a => a.reason === 'Follow-up').length} follow-up)</span>` : ''}</h2>
   ${appts.some(a => a.status !== 'done') ? `<div class="row" style="margin-bottom:8px"><button class="btn" data-act="remind-day" data-d="${d}">✉ Remind this day's patients (${appts.filter(a => a.status !== 'done').length})</button><button class="btn" data-act="remind-list" data-d="${d}">Send list to secretary</button></div>` : ''}
@@ -435,16 +431,7 @@ function patientView(id) {
   const p = S.rec.get(id);
   if (!p || p.deleted) return '<p>Patient not found.</p>';
   const items = forPatient(id).sort(byDateDesc);
-  const rows = items.map(r => `<a class="item" href="#/${r.type}/${r.id}"><div><div class="t">${esc(recSummary(r))}</div><div class="sm mut">${fmtDate(r.date)}</div></div><span class="chip">${REC_META[r.type][0]}</span></a>`).join('');
-  const blk = (t, v) => v ? `<h3>${t}</h3><div class="pre">${esc(v)}</div>` : '';
-  return `<div class="row sp"><h1>${esc(pname(p))}</h1><a class="btn sm" href="#/patient/${id}/edit">Edit</a></div>
-  <div class="card"><div>${esc(age(p.dob))} ${esc(p.sex || '')} · DOB ${fmtDate(p.dob) || '—'}${p.phone ? ' · ' + esc(p.phone) : ''}</div>
-  ${p.address ? `<div class="sm mut">${esc(p.address)}</div>` : ''}
-  <div style="margin-top:6px">${p.allergies ? `<span class="allergy">Allergies: ${esc(p.allergies)}</span>` : '<span class="mut sm">No allergies recorded</span>'}</div>
-  ${blk('Comorbidities', p.comorbid)}${blk('Current medications', p.meds)}${blk('Notes', p.notes)}</div>
-  <div class="row" style="margin-bottom:12px"><a class="btn primary" href="#/encounter/new?p=${id}">+ Visit</a><a class="btn" href="#/preop/new?p=${id}">+ Preop</a><a class="btn" href="#/print?p=${id}">⎙ Mercado Clinic Pad / Print</a><a class="btn" href="#/appt/new?p=${id}">+ Appt</a></div>
-  ${SAFETY.patientNote(id)}
-  <h2>Timeline</h2><div class="card">${rows || '<p class="mut" style="margin:.3rem 0">No records yet.</p>'}</div>${SAFETY.historyHTML(p)}`;
+  return UI.patient(p, items);
 }
 
 /* ----- encounter ----- */
@@ -526,7 +513,7 @@ function encounterForm(r, p) {
       <div class="row">${fld('Follow-up date', 'fu', n.fu, { type: 'date', attrs: n.fuOn ? '' : 'disabled' })}</div>
       <div class="row" style="margin-top:8px">${chip(7, '1 wk')}${chip(14, '2 wk')}${chip(30, '1 mo')}${chip(90, '3 mo')}</div>
     </div>
-    <div class="stickybar"><button class="btn primary" type="submit" value="save">Save</button><button class="btn" type="submit" value="pad">Save → Mercado Clinic Pad / Print</button><button class="btn" type="submit" value="print">Save &amp; print</button><a class="btn" href="#/patient/${p.id}">Cancel</a>
+    <div class="stickybar"><button class="btn primary" type="submit" value="save">Save</button><button class="btn" type="submit" value="pad">Save → Clinic Pad</button><button class="btn" type="submit" value="print">Save &amp; print</button><a class="btn" href="#/patient/${p.id}">Cancel</a>
     ${r.id ? `<button class="btn danger" type="button" data-act="delete-rec" data-id="${r.id}">Delete</button>` : ''}</div>
   </form>`;
 }
@@ -729,7 +716,7 @@ function settingsView() {
     <h2 style="margin-top:0">Back up</h2>
     <p class="sm">${S.vault ? `Last backup: <b>${S.lastBackupAt ? fmtDT(S.lastBackupAt) + ' (' + ago(S.lastBackupAt) + ')' : 'never'}</b>. Changes since then: <b>${n}</b>.` : '<b>No passphrase set yet.</b>'}</p>
     <button class="btn primary big" data-act="backup">☁ Back up now</button>
-    <p class="sm mut" style="margin-bottom:0">On iPad/iPhone this opens the share sheet: choose <b>Save to Files → iCloud Drive</b> (make a folder “ClinicEMR” once). On a Mac or PC it downloads the file; set Safari ▸ Settings ▸ General ▸ File download location to your iCloud Drive folder, or move the file there.</p>
+    <p class="sm mut" style="margin-bottom:0">On iPad/iPhone this opens the share sheet: choose <b>Save to Files → iCloud Drive</b> (make a folder “EMR” once). On a Mac or PC it downloads the file; set Safari ▸ Settings ▸ General ▸ File download location to your iCloud Drive folder, or move the file there.</p>
     <div class="row" style="margin-top:10px"><button class="btn sm" data-act="backup-dl">Download file instead</button><button class="btn sm" data-act="setup-vault-change">${S.vault ? 'Change passphrase' : 'Set passphrase'}</button></div>
   </div>
   <div class="card">
@@ -960,11 +947,11 @@ function recordView(type, id, q) {
   if (type === 'appt') return apptForm(r, p, q.get('d'));
   if (!p) return '<p>Patient not found.</p>';
   const d = ['encounter', 'preop'].includes(type) ? SAFETY.forRec(type, r.id, pid) : null, rr = d ? { ...r, ...d.data, id: r.id, _draft: true } : r;
-  return (d ? SAFETY.banner(d, 'draft:' + type + ':' + (r.id || 'new-' + pid), r) : '') + { encounter: encounterForm, preop: preopForm, rx: rxForm, cert: certForm }[type](rr, p) + SAFETY.historyHTML(r);
+  return (type === 'encounter' ? '<div class="vcols"><div>' : '') + (d ? SAFETY.banner(d, 'draft:' + type + ':' + (r.id || 'new-' + pid), r) : '') + { encounter: encounterForm, preop: preopForm, rx: rxForm, cert: certForm }[type](rr, p) + SAFETY.historyHTML(r) + (type === 'encounter' ? `</div>${UI.visitAside(p, prevSummary(pid, r.date || today(), r.id, 3))}</div>` : '');
 }
 function route(parts, q) {
   const [a, b, c] = parts;
-  if (!a) return ['today', todayView(q.get('d'))];
+  if (!a) return q.get('d') ? ['today', todayView(q.get('d'))] : ['dash', UI.dashboard()];
   if (a === 'patients') return ['patients', patientsView()];
   if (a === 'patient') return ['patients', b === 'new' ? patientForm() : c === 'edit' ? patientForm(b) : patientView(b)];
   if (REC_META[a]) return ['patients', recordView(a, b || 'new', q)];
@@ -1258,7 +1245,7 @@ $('#dlg').addEventListener('close', () => { $('#dlg').innerHTML = ''; });
     $('#app').innerHTML = `<main><h1>Storage unavailable</h1><p class="err">${esc(e.message)}</p><p>This browser blocked local storage (private browsing?). Open the app in a normal window.</p></main>`;
     return;
   }
-  SAFETY.install(); await SAFETY.load();
+  SAFETY.install(); UI.install(); await SAFETY.load();
   addEventListener('hashchange', render);
   render(); schedulePrepare();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => { });

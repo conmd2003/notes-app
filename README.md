@@ -1,3 +1,14 @@
+# Mercado Medical Clinic EMR v1.1.0 (MMC EMR)
+
+New file: ui.js. The icons folder and manifest also changed: upload everything.
+
+- New name, icon and look: icon menu, night-sky banner, light and dark mode.
+- Dashboard: today's schedule, seen / still to see, follow-ups this month, next 7 days, patients past their follow-up date, recently seen, unsaved notes.
+- Patient search on every page. "New visit" starts from the search.
+- Patient page with an allergy bar and summary. On a wide screen the visit page keeps allergies, medications and previous visits beside the note.
+- Records, backups, passphrase and PIN are unchanged. Backup files keep their ClinicEMR_ names so old and new backups work together.
+- On iPhone/iPad the Home Screen keeps the old icon and name. Do not delete it to refresh them: that can erase the records on the device.
+
 # Clinic EMR v1.0.1
 
 - The version number is shown when the app opens (beside the name on wide screens, at the top on phones) and on the lock screen.

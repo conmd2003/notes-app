@@ -24,6 +24,7 @@ const SAFETY = (() => {
   const saved = f => { f._saved = true; return drop(keyOf(f)); };
   const forRec = (type, id, pid) => drafts.get('draft:' + type + ':' + (id || 'new-' + pid));
   const banner = (d, k, r) => `<div class="banner warn"><div><b>Unsaved text restored</b> from ${esc(fmtDT(d.at))}. Tap Save to keep it.${d.id && d.base !== (r.updatedAt || 0) ? ' <b>The saved visit was changed after this draft was started: compare them before saving.</b>' : ''}</div><button class="btn sm" type="button" data-act="draft-discard" data-k="${esc(k)}">Discard draft</button></div>`;
+  const draftList = () => [...drafts.values()].sort((a, b) => b.at - a.at);
   const patientNote = pid => [...drafts.values()].filter(d => d.pid === pid).map(d => `<a class="banner warn" style="text-decoration:none" href="#/${d.type}/${d.id || 'new'}${d.id ? '' : '?p=' + pid}"><div><b>Unsaved ${d.type === 'preop' ? 'preop' : 'visit'} draft</b> from ${esc(fmtDT(d.at))}. Tap to continue it.</div></a>`).join('');
   setInterval(capture, 1500);
   addEventListener('pagehide', capture);
@@ -60,10 +61,10 @@ const SAFETY = (() => {
     pin = await idb.get('meta', 'pin') || null; locked = !!pin;
   }
   async function lock() { if (!pin || locked) return; await capture(); cur = null; locked = true; closeDialog(); $('#print-root').innerHTML = ''; $('#app').innerHTML = lockHTML(); }
-  const lockHTML = () => `<main style="max-width:380px;margin:12vh auto 0"><h1>Clinic EMR is locked</h1><p class="sm mut" style="margin-top:-6px">Version ${VERSION}</p><form data-submit="pin-unlock" class="fgrid" autocomplete="off">
+  const lockHTML = () => `<div class="lock">${UI.SKY}<main><div class="lk">${UI.mark}<div><h1>Mercado Medical Clinic</h1><p>EMR is locked · v${VERSION}</p></div></div><form data-submit="pin-unlock" class="fgrid" autocomplete="off">
     <label class="f"><span>PIN</span><input name="pin" type="password" inputmode="numeric" autocomplete="off" autofocus></label>
     <div class="err sm" id="pin-err"></div><button class="btn primary" type="submit">Unlock</button>
-    <details><summary class="sm">Forgot the PIN?</summary><p class="sm mut">Enter your backup passphrase instead. It also removes the PIN so you can set a new one.</p><label class="f"><span>Backup passphrase</span><input name="pass" type="password" autocomplete="off"></label></details></form></main>`;
+    <details><summary class="sm">Forgot the PIN?</summary><p class="sm mut">Enter your backup passphrase instead. It also removes the PIN so you can set a new one.</p><label class="f"><span>Backup passphrase</span><input name="pass" type="password" autocomplete="off"></label></details></form></main></div>`;
   const touchIdle = () => { idleAt = Date.now(); };
   ['pointerdown', 'keydown', 'input'].forEach(e => document.addEventListener(e, touchIdle, true));
   const idleCheck = () => { if (pin && !locked && Date.now() - idleAt > IDLE) lock(); };
@@ -95,5 +96,5 @@ const SAFETY = (() => {
       },
     });
   }
-  return { watch, capture, saved, drop, forRec, banner, patientNote, withHistory, mergeKeep, historyHTML, load, install, card, forget, lockHTML, isLocked: () => locked };
+  return { draftList, watch, capture, saved, drop, forRec, banner, patientNote, withHistory, mergeKeep, historyHTML, load, install, card, forget, lockHTML, isLocked: () => locked };
 })();

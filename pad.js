@@ -397,7 +397,7 @@ function renderSheet(kind) {
       el.addEventListener('focus', () => { if (!st.rows[i].name) openSuggest(i, el); });
       el.addEventListener('input', () => openSuggest(i, el));
       el.addEventListener('keydown', e => ddKey(e, i));
-      el.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== el) closeDD(); }, 160));
+      el.addEventListener('blur', () => setTimeout(() => { const x = document.activeElement; if (x !== el && !/^r\d+n$/.test(x?.dataset?.id || '')) closeDD(); }, 160));
     } else if (!area) {
       el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); const k = order.indexOf(el); (order[k + 1] || el).focus(); } });
     }
@@ -489,9 +489,12 @@ function openSuggest(i, el) {
   ddHit = search(toks, 8); ddRow = i; ddSel = 0; ddMods = mods;
   if (!dd) { dd = document.createElement('div'); dd.id = 'pdd'; dd.className = 'pdd'; dd.setAttribute('role', 'listbox'); document.body.appendChild(dd); }
   if (!ddHit.length) { closeDD(); return; }
-  const r = el.getBoundingClientRect();
+  ddEl = el; placeDD(); paintDD(); dd.hidden = false;
+}
+let ddEl = null;
+function placeDD() {
+  const r = ddEl.getBoundingClientRect();
   dd.style.left = Math.max(6, Math.min(r.left, innerWidth - 320)) + 'px'; dd.style.top = (r.bottom + 2) + 'px'; dd.style.width = Math.min(320, innerWidth - 12) + 'px';
-  paintDD(); dd.hidden = false;
 }
 let ddMods = {};
 function paintDD() {
@@ -507,7 +510,10 @@ function ddKey(e, i) {
   else if (e.key === 'Enter' || e.key === 'Tab') { if (e.key === 'Enter') e.preventDefault(); chooseHit(ddSel); }
   else if (e.key === 'Escape') closeDD();
 }
-addEventListener('scroll', () => closeDD(), true);
+addEventListener('scroll', e => {   // follow the field: the iPad keyboard scrolls the page while you type
+  if (!dd || dd.hidden || e.target === dd) return;
+  const r = ddEl && ddEl.isConnected && ddEl.getBoundingClientRect(); if (!r || r.bottom < 0 || r.top > innerHeight) closeDD(); else placeDD();
+}, true);
 
 /* ---- tiles, quick fill, allergy check ---- */
 function tiles() {
@@ -571,7 +577,7 @@ function buildPdf(contents) {
   const res = `<< /Font << ${Object.entries(ids).map(([k, id]) => `/${k} ${id} 0 R`).join(' ')} >> >>`, kids = [];
   contents.forEach(c => { const cid = add(`<< /Length ${c.length} >>\nstream\n${c}endstream`); kids.push(add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources ${res} /Contents ${cid} 0 R >>`)); });
   objs[0] = '<< /Type /Catalog /Pages 2 0 R >>'; objs[1] = `<< /Type /Pages /Kids [${kids.map(k => k + ' 0 R').join(' ')}] /Count ${kids.length} >>`;
-  const info = add('<< /Producer (Clinic EMR) /Title (Clinic print) >>');
+  const info = add('<< /Producer (MMC EMR) /Title (Clinic print) >>');
   let out = '%PDF-1.4\n'; const offs = [];
   objs.forEach((o, i) => { offs.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
   const x = out.length;
