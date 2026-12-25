@@ -1,5 +1,5 @@
 'use strict';
-/* Print workbench (v0.3.0). One screen for the A5 Prescription pad, Medical Certificate and Referral.
+/* Built-in Clinic Pad (v0.3.0; the main pad since v1.4.0). One screen for the A5 Prescription pad, Medical Certificate, Referral and Laboratory / Imaging Request.
    - Tick what to print, type the patient once, tap Save PDF: one A5 PDF of the ticked pages (hand-built vector PDF, standard fonts).
    - Loaded after app.js and uses its globals (S, saveRec, saveSettings, list, pname, pfull, esc, toast, ACTIONS, SUBMITS ...).
    - Ported from the Mercado Clinic Pad: same layout, formulary, letterhead, Pre-printed stock mode and print shifts.
@@ -112,6 +112,17 @@ EN PLUS GOLD 400g||scoop||Nutraceutical||BD|30|mixed in water as per label||1 ca
 EN PLUS GOLD 900g||scoop||Nutraceutical||BD|30|mixed in water as per label||1 can|
 `;
 const GENERIC0 = { "BESPRIN": "Aspirin", "CARDIPRES 12.5": "Carvedilol", "CARDIPRES 25": "Carvedilol", "CLOVIXA": "Clopidogrel", "ECOSPRIN PLUS": "Clopidogrel + Aspirin", "ITORVAZ 20": "Atorvastatin", "ITORVAZ 40": "Atorvastatin", "ITORVAZ 80": "Atorvastatin", "KENZAMIDE 40": "Furosemide", "KENZAR 50": "Losartan potassium", "KENZAR 100": "Losartan potassium", "KENZAR PLUS": "Losartan + Hydrochlorothiazide", "LUSTATIN-10": "Rosuvastatin", "LUSTATIN-20": "Rosuvastatin", "LUSTATIN-40": "Rosuvastatin", "PROVASC 5": "Amlodipine", "PROVASC 10": "Amlodipine", "SPIROFAR": "Spironolactone", "TELDRA 40": "Telmisartan", "TELDRA 80": "Telmisartan", "THROMZOL": "Cilostazol", "TMZ-MR": "Trimetazidine", "VEZTENOR": "Amlodipine + Losartan", "VIRBEZ 150": "Irbesartan", "VIRBEZ 300": "Irbesartan", "ZINOF 200": "Fenofibrate", "AMANTIN": "Escitalopram", "CITIFAR 500": "Citicoline", "K-BARIN": "Pregabalin", "KEPREPTOL": "Levetiracetam", "GLIMESYN 2": "Glimepiride", "GLIMESYN 3": "Glimepiride", "GLUCLAZZ MR": "Gliclazide", "NORMAX ER": "Metformin", "PPAR": "Pioglitazone", "SUCRANORM": "Metformin", "VIGLIPTIC-50": "Vildagliptin", "FENAL": "Multivitamins + Iron", "KETOCID": "Ketoanalogues + Essential amino acids", "NEFRAL": "Sevelamer carbonate", "FIXBACT": "Cefixime", "OMNIVOX": "Levofloxacin", "ZITHROMIN": "Azithromycin", "VIAMOX": "Co-amoxiclav", "ANTAXID": "Pantoprazole", "PROSEC 20": "Omeprazole", "ICOX": "Celecoxib", "GOUTER": "Colchicine", "FLEMISTEN": "Acetylcysteine", "i-BREATH PLUS": "Salbutamol + Ipratropium", "PHILCET": "Levocetirizine", "PHILCET PLUS": "Montelukast + Levocetirizine", "REZPIRA": "Salmeterol + Fluticasone", "BIOPRO": "Probiotics (19 strains)", "CIVAZ": "Ascorbic acid + Zinc", "OMEGA GOLD": "Fish oil (EPA, DHA) + Vitamin E + Vitamin D3", "PRONERV": "Vitamins B1 + B6 + B12", "ULTIMA": "Multivitamins + Minerals with Ginseng", "ZILTRAN-E": "Silymarin + Vitamin E", "EPIBLOC": "Bisoprolol", "PIXAB 5": "Apixaban", "PIXAB 2.5": "Apixaban", "VAXOPRO": "Rivaroxaban", "VESOGEN": "Diosmin + Hesperidin", "DAPHIX": "Dapagliflozin", "VILANTRA 50": "Sitagliptin", "VILANTRA 100": "Sitagliptin", "DOMETAB": "Domperidone", "HYSOLUSIN": "Tamsulosin", "PROSTAFLOW": "Dutasteride + Tamsulosin", "NUVERT": "Betahistine", "BELCETRA": "Paracetamol + Tramadol", "UXENTA": "Febuxostat", "ASTHLON": "Budesonide", "HALERPRO": "Dry powder inhaler device", "PHILCORT-16": "Methylprednisolone", "TOPIUM": "Tiotropium", "KALGAE PRIME": "Calcium + Magnesium + Vitamin K2 + Vitamin D3", "ALAPRIME": "Alpha lipoic acid + GLA + Vitamin E + Selenium + B vitamins", "IMMUNE-G": "Colostrum", "RENABIO": "Probiotic blend", "PRODM 400g": "Nutritional powder for diabetes", "EPIAO": "Epoetin alfa", "PRODM 900g": "Nutritional powder for diabetes", "EN PLUS GOLD 400g": "Adult nutritional powder", "EN PLUS GOLD 900g": "Adult nutritional powder" };
+/* Added in the standalone Clinic Pad (read Dec 25 2026). Generic names are filled only where the product leaves no doubt; for the rest the pad asks before printing. */
+const PADADD = `
+NAHCO3 650 MG||tab|Sodium bicarbonate|Added|1|BD|15
+KREMEZIN SACHET||sachet||Added|0.5|BLD|20
+LEVOTICS|90 mg|tab||Added|1|BD|7
+FLUMIG|5 mg|tab||Added|1|BD|10
+ENTRESTO|50 mg|tab|Sacubitril + Valsartan|Added|0.5|BD|30
+ADEFLO 250 UG||tab||Added|1|BD|100
+ISORMED|60 mg|tab||Added|0.5|D|100
+CITRAPOS XR|1620 mg|tab||Added|1|BD|45`;
+const GSUG = { kremezin: 'Spherical carbon adsorbent (AST-120)', levotics: 'Levodropropizine', flumig: 'Flunarizine', adeflo: 'Fluticasone + Salmeterol', isormed: 'Isosorbide mononitrate', citrapos: 'Potassium citrate' };   // unverified: shown as a suggestion to check against the box, never printed by itself
 const GENERIC = {}; Object.keys(GENERIC0).forEach(k => { GENERIC[slug(k)] = GENERIC0[k]; });
 const POP = { 'provasc-5': 5, 'kenzar-50': 5, sucranorm: 4, 'itorvaz-20': 4, besprin: 4, 'lustatin-10': 3, clovixa: 3, 'gluclazz-mr': 3, 'prosec-20': 3, antaxid: 3, philcet: 3, viamox: 3, 'normax-er': 3, 'teldra-40': 3, 'kenzamide-40': 3, spirofar: 2, icox: 2, fixbact: 2, omnivox: 2, zithromin: 2, pronerv: 2, civaz: 2, 'vigliptic-50': 2, 'cardipres-12-5': 2, 'glimesyn-2': 2, 'provasc-10': 3, 'kenzar-100': 2, 'itorvaz-40': 3 };
 const FLAGS = { S2: 'DDB-regulated: needs an S2 licence and the official DDB prescription form. This pad is not valid for it.', CHK: 'Verify the current DDB and FDA classification before prescribing.' };
@@ -137,7 +148,7 @@ function formulary() {
   const add = S.settings.formAdd || '';
   if (idxKey === add) return idx;
   idxKey = add;
-  const items = parseLines(SEED), extra = parseLines(add);
+  const items = parseLines(SEED + PADADD), extra = parseLines(add);
   extra.forEach(x => { const k = items.findIndex(y => y.id === x.id); if (k >= 0) items[k] = x; else items.push(x); });
   byId = {}; items.forEach(it => { byId[it.id] = it; });
   idx = [];
@@ -202,10 +213,11 @@ const signers = () => { const lh = LH(); return [
 /* ================= page layouts =================
    Each returns { T: text ops, Ln: line ops, B: checkboxes, F: typed fields } in PDF points, y measured upward.
    Ops with lh:1 are "stock" items (letterhead / printed pad): skipped in Pre-printed stock mode. */
-const G = { top: 78, hh: 6, rh: 10.2, cx: [10, 78, 92, 106, 120, 138] }, NROWS = 10;
+const G = { top: 78, hh: 6, rh: 10.2, cx: [10, 78, 92, 106, 120, 138] }, NROWS = 10, TROWS = 40;   // 10 lines a page, up to 4 pages
 const rowTop = i => G.top + G.hh + G.rh * i;
 
-function rxLayout() {
+function rxLayout(pg = st.page || 0) {
+  const o = pg * NROWS, np = pagesUsed();
   const T = [], Ln = [], F = [], lh = LH();
   const t = (x, y, s, f, z, a, maxW) => { if (s === '' || s == null) return; z = maxW ? fitZ(s, mmx(maxW), z, f, 5) : z; T.push({ x: mmx(x), y: Yd(y), s, f, z, c: BLACK, a: a || 'l', lh: 1 }); };
   const l = (x1, y1, x2, y2, w) => Ln.push({ x1: mmx(x1), y1: Yd(y1), x2: mmx(x2), y2: Yd(y2), w: w * PTMM, c: '#111111', lh: 1 });
@@ -220,7 +232,8 @@ function rxLayout() {
   for (let i = 0; i < NROWS - 1; i++) l(x0, rowTop(i) + G.rh, x1, rowTop(i) + G.rh, .2);
   for (let c = 1; c <= 4; c++) l(G.cx[c], G.top, G.cx[c], yb, .25);
   ['Medications', 'Breakfast', 'Lunch', 'Dinner', 'Amount'].forEach((h, c) => t((G.cx[c] + G.cx[c + 1]) / 2, G.top + 4.1, h, 'b', 6.5, 'm'));
-  for (let i = 0; i < NROWS; i++) t(10.6, rowTop(i) + 4.4, (i + 1) + '.', 'b', 7.2);
+  for (let i = 0; i < NROWS; i++) t(o + i > 8 ? 10.3 : 10.6, rowTop(i) + 4.4, (o + i + 1) + '.', 'b', 7.2);
+  if (np > 1) T.push({ x: mmx(138) - tw(`Page ${pg + 1} of ${np}`, 'b', 7), y: Yd(8), s: `Page ${pg + 1} of ${np}`, f: 'b', z: 7, c: BLACK, a: 'l' });
   t(10, 191.6, 'Follow-up on:', 'b', 7); l(31, 192.4, 80, 192.4, .2); l(88, 192.4, 138, 192.4, .25);
   t(113, 196.5, lh.sig, 'b', 7, 'm', 56); t(113, 200.6, 'Lic. No. ' + lh.lic, 'b', 7, 'm', 56); t(113, 204.7, 'PTR No. ' + lh.ptr, 'b', 7, 'm', 56);
   const f = (id, x, w, yb2, z, o = {}) => F.push({ id, x: mmx(x), y: Yd(yb2), w: mmx(w), z, ...o });
@@ -228,10 +241,10 @@ function rxLayout() {
   f('age', 114.5, 9.5, 72.2, 9, { c: 1 }); f('sex', 133.8, 4.2, 72.2, 9, { c: 1 }); f('follow', 31.5, 48.5, 191.6, 9);
   for (let i = 0; i < NROWS; i++) {
     const tp = rowTop(i);
-    f('r' + i + 'n', 15.8, 61.6, tp + 4.0, 8.5, { b: 1 });
-    f('r' + i + 's', 15.8, 61.6, tp + 6.9, 6.3, { area: 1, lead: 2.4 * PTMM });
-    ['B', 'L', 'D'].forEach((k, j) => f('r' + i + k, G.cx[j + 1] + .4, G.cx[j + 2] - G.cx[j + 1] - .8, tp + 6.3, 9, { b: 1, c: 1 }));
-    f('r' + i + 'a', G.cx[4] + .4, G.cx[5] - G.cx[4] - .8, tp + 6.3, 9, { b: 1, c: 1 });
+    f('r' + (o + i) + 'n', 15.8, 61.6, tp + 4.0, 8.5, { b: 1 });
+    f('r' + (o + i) + 's', 15.8, 61.6, tp + 6.9, 6.3, { area: 1, lead: 2.4 * PTMM });
+    ['B', 'L', 'D'].forEach((k, j) => f('r' + (o + i) + k, G.cx[j + 1] + .4, G.cx[j + 2] - G.cx[j + 1] - .8, tp + 6.3, 9, { b: 1, c: 1 }));
+    f('r' + (o + i) + 'a', G.cx[4] + .4, G.cx[5] - G.cx[4] - .8, tp + 6.3, 9, { b: 1, c: 1 });
   }
   return { key: 'rx', T, Ln, B: [], F };
 }
@@ -313,16 +326,32 @@ function refLayout() {
   y -= 32; text(L, y, 'Kindly evaluate and manage. Thank you for your kind attention.', 'r', FS, BLACK);
   sigBlock(c, y - 32); footer(c); return { key: 'ref', T: c.T, Ln: c.Ln, B: c.B, F: c.F };
 }
-const LAYOUT = { rx: rxLayout, cert: certLayout, ref: refLayout };
-const LABEL = { rx: 'Prescription', cert: 'Medical Certificate', ref: 'Referral' };
+/* Laboratory / imaging request (v1.4.0). The list is a starting set; anything else goes on the free lines. */
+const REQ = [['Hematology', ['CBC with platelet', 'Blood typing', 'PT / INR', 'aPTT', 'ESR', 'CRP']], ['Diabetes / lipids', ['FBS', 'HbA1c', 'RBS', 'Lipid profile', 'Urine ACR']], ['Kidney / electrolytes', ['Creatinine', 'BUN', 'Sodium', 'Potassium', 'Calcium', 'Magnesium', 'Phosphorus', 'Uric acid']],
+  ['Liver / thyroid', ['SGPT (ALT)', 'SGOT (AST)', 'Alkaline phosphatase', 'Bilirubin, total/direct', 'Albumin', 'TSH', 'Free T4']], ['Urine / stool / micro', ['Urinalysis', 'Urine culture & sens.', 'Fecalysis', 'Fecal occult blood', 'GeneXpert MTB/RIF', 'Blood culture x 2']], ['Cardiac / imaging', ['12-lead ECG', '2D echo with Doppler', 'Treadmill stress test', 'Chest X-ray PA', 'Whole abdomen UTZ', 'KUB UTZ']]];
+const REQID = {}; REQ.forEach(([, a]) => a.forEach(x => { REQID[x] = 'q_' + slug(x); }));
+const PANELS = { DM: ['FBS', 'HbA1c', 'Lipid profile', 'Creatinine', 'Urine ACR', 'Urinalysis'], Hypertension: ['Creatinine', 'Sodium', 'Potassium', 'FBS', 'Lipid profile', 'Urinalysis', '12-lead ECG'], Preop: ['CBC with platelet', 'Blood typing', 'PT / INR', 'aPTT', 'FBS', 'Creatinine', 'Sodium', 'Potassium', '12-lead ECG', 'Chest X-ray PA'], CKD: ['Creatinine', 'BUN', 'Sodium', 'Potassium', 'Calcium', 'Phosphorus', 'CBC with platelet', 'Urine ACR', 'Urinalysis'] };
+function reqLayout() {
+  const c = ctx('l'), { text, row } = c; letterhead(c, 'L A B O R A T O R Y  /  I M A G I N G   R E Q U E S T'); let y = 408;
+  row(y, [['t', 'Patient:'], ['u', 215, 'name']]); row(y, [['t', 'Date:'], ['u', null, 'date']], R - 96);
+  y -= 16; row(y, [['t', 'Age:'], ['u', 28, 'age'], ['b', 'Male', 'male'], ['b', 'Female', 'female'], ['t', 'Diagnosis:'], ['u', null, 'diagnosis_1']]);
+  const cw = (R - L) / 3, yy = [y - 24, y - 24, y - 24];
+  REQ.forEach(([h, a], k) => { const col = k % 3, x = L + col * cw; let q = yy[col]; text(x, q, h, 'b', FS, INK); a.forEach(v => { q -= 13; row(q, [['b', v, REQID[v]]], x); }); yy[col] = q - 20; });
+  y = Math.min(...yy) - 2; row(y, [['t', 'Others:'], ['u', null, 'rq_o1']]); y -= 14; row(y, [['u', null, 'rq_o2']]);
+  y -= 14; row(y, [['t', 'Instructions:'], ['u', null, 'rq_ins']]);
+  sigBlock(c, Math.min(y - 32, 84)); footer(c); return { key: 'req', T: c.T, Ln: c.Ln, B: c.B, F: c.F };
+}
+const LAYOUT = { rx: rxLayout, cert: certLayout, ref: refLayout, req: reqLayout }, KINDS = ['rx', 'cert', 'ref', 'req'];
+const LABEL = { rx: 'Prescription', cert: 'Medical Certificate', ref: 'Referral', req: 'Lab / Imaging Request' };
 
 /* ================= state (memory only; patient details are never kept outside the saved records) ================= */
-const st = { v: {}, k: {}, rows: Array.from({ length: NROWS }, () => ({ m: null })), signer: 0, pid: '', sel: 0, rxId: '', certId: '', refId: '', auto: '', issued: '', mounted: false, sheets: {}, dev: null };
-let pick = { rx: true, cert: false, ref: false };
+const st = { v: {}, k: {}, rows: Array.from({ length: TROWS }, () => ({ m: null })), page: 0, reqId: '', signer: 0, pid: '', sel: 0, rxId: '', certId: '', refId: '', auto: '', issued: '', mounted: false, sheets: {}, dev: null };
+let pick = { rx: true, cert: false, ref: false, req: false };
+const pagesUsed = () => { let k = -1; for (let i = 0; i < TROWS; i++) if ((st.v['r' + i + 'n'] || '').trim()) k = i; return Math.max(1, Math.ceil((k + 1) / NROWS)); };
 try { Object.assign(pick, JSON.parse(localStorage.getItem('emr:pick') || '{}')); } catch { }
 try { st.signer = localStorage.getItem('emr:signer') === '1' ? 1 : 0; } catch { }
 const reserved = new Set();
-const picked = () => ['rx', 'cert', 'ref'].filter(k => pick[k]);
+const picked = () => KINDS.filter(k => pick[k]);
 
 /* ---- control numbers ---- */
 const CTL = /^(\d{4})-([A-Z]?)(\d{4,})$/;
@@ -367,6 +396,7 @@ const escx = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace
 function renderSheet(kind) {
   const host = document.getElementById('sh-' + kind); if (!host) return;
   const lay = LAYOUT[kind](), SG = signers()[st.signer] || signers()[0];
+  if (kind === 'rx') pageBar();
   for (const id in holders) holders[id] = holders[id].filter(h => !host.contains(h.el));   // drop the old fields before clearing
   for (const id in cbs) cbs[id] = cbs[id].filter(g => !host.contains(g));
   host.innerHTML = '';
@@ -436,7 +466,7 @@ function genRow(i) {
   const d = dpd(m.meals); let amt = '';
   if (/^INH:/.test(it.amt)) { const n = Math.max(1, Math.ceil((m.qty || 1) * d * m.days / (+it.amt.slice(4) || 120) - 1e-9)); amt = n + (n > 1 ? ' inhalers' : ' inhaler'); }
   else if (it.amt) amt = it.amt;
-  else if (d && m.qty) amt = '#' + (m.meals === 'WK' ? Math.ceil(m.days / 7) * m.qty : Math.ceil(m.qty * d * m.days - 1e-9));
+  else if (d && m.qty && m.days) amt = '#' + (m.meals === 'WK' ? Math.ceil(m.days / 7) * m.qty : Math.ceil(m.qty * d * m.days - 1e-9));
   setValue('r' + i + 'a', amt);
   const how = it.freq || (cells.length ? '' : MEAL_TXT[m.meals] || '');
   setValue('r' + i + 's', [[it.gname, s.s].filter(Boolean).join(' '), how, m.timing].filter(Boolean).join(' · '));
@@ -462,9 +492,15 @@ function onRowEdit(id, el) {
     if (st.sel === i) syncTools();
   }
 }
+function pageBar() {
+  const b = document.getElementById('pw-pages'); if (!b) return; const n = Math.max(pagesUsed(), (st.page || 0) + 1);
+  b.innerHTML = Array.from({ length: n }, (_, k) => `<button type="button" class="segb" data-act="pw-page" data-n="${k}" aria-pressed="${k === (st.page || 0)}">Page ${k + 1}</button>`).join('') + (n < TROWS / NROWS ? `<button type="button" class="segb" data-act="pw-page" data-n="${n}">+ Page</button>` : '');
+}
+function goPage(k) { if (k === (st.page || 0)) return; st.page = k; renderSheet('rx'); }
 function clearRow(i) { st.rows[i] = { m: null }; ['n', 's', 'B', 'L', 'D', 'a'].forEach(k => setValue('r' + i + k, '')); syncTools(); alerts(); }
 function firstEmpty() { const i = st.rows.findIndex((r, k) => !(st.v['r' + k + 'n'] || '').trim()); return i < 0 ? st.sel : i; }
-function selectRow(i) { st.sel = i; syncTools(); }
+const freeRow = () => { const i = firstEmpty(); return (st.v['r' + i + 'n'] || '').trim() ? -1 : i; };
+function selectRow(i) { st.sel = i; goPage(Math.floor(i / NROWS)); syncTools(); }
 function syncTools() {
   const box = document.getElementById('pw-tools'); if (!box) return;
   const i = st.sel, m = st.rows[i]?.m, it = m && byId[m.id];
@@ -512,7 +548,7 @@ function ddKey(e, i) {
 }
 addEventListener('scroll', e => {   // follow the field: the iPad keyboard scrolls the page while you type
   if (!dd || dd.hidden || e.target === dd) return;
-  const r = ddEl && ddEl.isConnected && ddEl.getBoundingClientRect(); if (!r || r.bottom < 0 || r.top > innerHeight) closeDD(); else placeDD();
+  const r = ddEl && ddEl.isConnected && ddEl.getBoundingClientRect(); if (!r || (document.activeElement !== ddEl && (r.bottom < 0 || r.top > innerHeight))) closeDD(); else placeDD();   // never closes under the finger while you type
 }, true);
 
 /* ---- tiles, quick fill, allergy check ---- */
@@ -520,12 +556,34 @@ function tiles() {
   const top = formulary().filter(e => e.si === 0).map(e => ({ e, sc: e.it.pop * 2 + (usual()[e.it.id]?.n || 0) * 3 })).sort((a, b) => b.sc - a.sc).slice(0, 8);
   return top.map(({ e }) => `<button class="tile" type="button" data-act="pw-tile" data-id="${e.it.id}"><b>${escx(e.it.gen)}</b><span>${escx(e.it.gname || e.it.cls)}</span></button>`).join('');
 }
+/* v1.4.0: writes a medicine line from the visit, discharge list or earlier prescription. Never changes what was written:
+   - a brand in your list fills its line only when the strength is the same; otherwise the line stays exactly as typed;
+   - a frequency, quantity or number of days that is not stated stays blank. Returns 'list' or 'typed'. */
+function fillLine(raw) {
+  const i = freeRow(); if (i < 0) return 'full';
+  const p = CLIN.medParse(raw), first = x => (norm(x).match(/[a-z0-9-]+/) || [''])[0], a = first(p.name);
+  const nums = s => (String(s).match(/\d+(?:\.\d+)?/g) || []).map(Number), hit = a.length >= 3 && p.dose ? formulary().find(e => first(e.it.gen) === a && nums(e.it.gen + ' ' + e.st.s).includes(p.doseN)) : null;
+  if (hit) {
+    st.rows[i].m = { id: hit.it.id, si: hit.si, meals: p.meals, qty: p.qty != null ? p.qty : hit.it.qty === 1 ? 1 : null, days: p.days != null ? p.days : isMaint(hit.it) ? effDays(hit.it) : 0, timing: hit.it.timing };
+    genRow(i); return p.meals && p.days != null ? 'list' : 'check';
+  }
+  const g = CLIN.genericOf(p.name);   // a brand in your list at another strength: the generic name is still known
+  st.rows[i] = { m: null, name: p.head };
+  setValue('r' + i + 'n', p.head); setValue('r' + i + 's', [g && !norm(p.head).includes(norm(g).split(' ')[0]) ? g : '', p.rest].filter(Boolean).join(' · '));
+  if (p.qty != null) cellsFor(p.meals).forEach(k => setValue('r' + i + k, fmtQty(p.qty)));
+  const d = dpd(p.meals); if (d && p.qty && p.days) setValue('r' + i + 'a', '#' + Math.ceil(p.qty * d * p.days - 1e-9));
+  return 'typed';
+}
+function fillLines(ls) {
+  const c = { list: 0, check: 0, typed: 0, full: 0 }; ls.forEach(l => { c[fillLine(l)]++; }); renderSheet('rx'); pageBar(); syncTools(); alerts();
+  const n = ls.length - c.full; toast(`${n} medicine${n === 1 ? '' : 's'} written on the pad.` + (c.typed ? ` ${c.typed} kept as typed.` : '') + (c.check ? ` ${c.check} without a stated frequency or duration.` : '') + (c.full ? ` ${c.full} did not fit (40 is the limit).` : '') + ' Check every line before signing.', 8000);
+}
 function quickFill(text) {
   const parts = String(text).split(/\n|,(?=\s*[a-zA-Z])/).map(x => x.trim()).filter(Boolean); let miss = 0, n = 0;
   parts.forEach(p => {
     const { toks, mods } = parseQuery(p), hit = toks.length ? search(toks, 1)[0] : null;
     if (!hit) { miss++; return; }
-    const i = firstEmpty(); if ((st.v['r' + i + 'n'] || '').trim()) { miss++; return; }
+    const i = freeRow(); if (i < 0) { miss++; return; }
     fillRow(i, hit.e, mods); n++;
   });
   alerts(); toast(`${n} line${n === 1 ? '' : 's'} filled${miss ? `, ${miss} not matched or no free line` : ''}. Check each line before signing.`, 5000);
@@ -534,11 +592,14 @@ function alerts() {
   const box = document.getElementById('pw-alerts'); if (!box) return;
   const p = S.rec.get(st.pid), out = [];
   const al = (p && p.allergies || '').trim();
-  if (al) for (let i = 0; i < NROWS; i++) {
+  const lines_ = []; for (let i = 0; i < TROWS; i++) { const m = st.rows[i].m, n = (st.v['r' + i + 'n'] || '').trim(); if (n) lines_.push({ i, t: n + ' ' + (m ? byId[m.id]?.gname || '' : '') + ' ' + (st.v['r' + i + 's'] || '') }); }
+  if (al) for (let i = 0; i < TROWS; i++) {
     const m = st.rows[i].m, line = (st.v['r' + i + 'n'] || '') + ' ' + (m ? byId[m.id]?.gname || '' : '') + ' ' + (st.v['r' + i + 's'] || '');
     allergyHits(line, al).forEach(t => out.push(`Line ${i + 1}: allergy on file (${escx(al)}): ${escx(t)}. Name and common classes only.`));
   }
-  box.innerHTML = out.map(t => `<div class="banner bad"><div>${t}</div></div>`).join('');
+  box.innerHTML = out.map(t => `<div class="banner bad"><div>${t}</div></div>`).join('') + CLIN.alertHTML(lines_, p);
+  const hint = document.getElementById('pw-ahint'); if (hint) hint.innerHTML = lines_.length ? CLIN.alertHint(p) : '';   // below the sheet, so typing does not push the pad down
+  pageBar();
 }
 
 /* ================= PDF ================= */
@@ -547,8 +608,8 @@ const ps = s => { let o = ''; for (const ch of String(s)) { const c = ch.codePoi
 const n2 = v => (+v).toFixed(2);
 const rgb = h => { h = h.replace('#', ''); return [0, 2, 4].map(i => (parseInt(h.substr(i, 2), 16) / 255).toFixed(3)).join(' '); };
 const FK = { r: 'F1', b: 'F2', i: 'F5', tb: 'F3' };
-function pageContent(kind) {
-  const lay = LAYOUT[kind](), stock = S.settings.mode === 'stock';
+function pageContent(kind, pg) {
+  const lay = kind === 'rx' ? rxLayout(pg) : LAYOUT[kind](), stock = S.settings.mode === 'stock';
   const dx = stock ? (Number(S.settings.ox) || 0) * PTMM : 0, dy = stock ? (Number(S.settings.oy) || 0) * PTMM : 0;
   const SG = signers()[st.signer] || signers()[0]; let c = '0 g 0 G\n';
   const put = (x, y, s, f, z, color, a) => { const w = tw(s, f, z), px = a === 'm' ? x - w / 2 : x; c += `BT /${FK[f]} ${n2(z)} Tf ${rgb(color)} rg ${n2(px + dx)} ${n2(y - dy)} Td (${ps(s)}) Tj ET\n`; };
@@ -587,15 +648,35 @@ function buildPdf(contents) {
 const pdfName = () => { const d = new Date(), p2 = n => String(n).padStart(2, '0'); return `Clinic-print-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}.pdf`; };  // no patient details in the file name (RA 10173)
 
 /* ================= save ================= */
-function savePdf() {
+/* RA 6675 asks for the generic name on every prescription. A free-text line is accepted when its first word is a generic name in the list or the generic line is filled. */
+const genericWords = () => new Set(formulary().flatMap(e => norm(e.it.gname).split(/[^a-z]+/)).filter(w => w.length > 3).concat(CLIN.GEN));
+function noGeneric() {
+  const G_ = genericWords(), out = [];
+  for (let i = 0; i < TROWS; i++) {
+    const n = (st.v['r' + i + 'n'] || '').trim(); if (!n) continue; const m = st.rows[i].m, it = m && byId[m.id], s = (st.v['r' + i + 's'] || '').trim();
+    if (it ? it.gname : norm(n + ' ' + s).split(/[^a-z]+/).some(w => G_.has(w)) || st.rows[i].gok) continue;
+    out.push({ i, n, sug: GSUG[(norm(n).match(/[a-z]+/) || [''])[0]] || '' });
+  }
+  return out;
+}
+function genericDlg(miss) {
+  dialog(`<h2 style="margin-top:0">Generic name needed</h2><p class="sm mut">RA 6675 requires the generic name on a prescription. Copy it from the box or label. It is remembered for next time.</p>
+  <form data-submit="padgen" class="fgrid">${miss.map(x => `<label class="f"><span>Line ${x.i + 1}: <b>${escx(x.n)}</b>${x.sug ? ` <span class="mut">(possibly ${escx(x.sug)}: check the box)</span>` : ''}</span><input name="g${x.i}" autocomplete="off" placeholder="Generic name"></label>`).join('')}
+  <p class="sm mut" style="margin:0">Leave a line blank if what you typed is already the generic name.</p>
+  <div class="row"><button class="btn primary" type="submit">Continue</button><button class="btn" type="button" data-act="close-dlg">Cancel</button></div></form>`);
+}
+function savePdf(skipGen) {
   const kinds = picked();
   if (!kinds.length) { toast('Tick at least one page to print.'); return; }
   if (kinds.includes('rx') && !st.rows.some((r, i) => (st.v['r' + i + 'n'] || '').trim())) { toast('The prescription has no medication lines. Untick it or add a line.'); return; }
+  if (kinds.includes('rx') && !skipGen) { const miss = noGeneric(); if (miss.length) { genericDlg(miss); return; } }
+  if (kinds.includes('req') && !Object.keys(st.k).some(k => k.startsWith('q_') && st.k[k]) && !(st.v.rq_o1 || '').trim()) { toast('The request has no test ticked. Untick it or choose a test.'); return; }
   const claim = kinds.includes('cert') ? claimControl() : null;
   let bytes;
-  try { bytes = buildPdf(kinds.map(pageContent)); } catch (e) { releaseControl(claim); toast('Could not build the PDF: ' + e.message, 7000); return; }
+  let np = 0;
+  try { const pages = kinds.flatMap(k => k === 'rx' ? Array.from({ length: pagesUsed() }, (_, i) => pageContent('rx', i)) : [pageContent(k)]); np = pages.length; bytes = buildPdf(pages); } catch (e) { releaseControl(claim); toast('Could not build the PDF: ' + e.message, 7000); return; }
   const file = new File([bytes], pdfName(), { type: 'application/pdf' });
-  const done = () => persist(kinds).then(() => toast(`PDF ready (${kinds.length} page${kinds.length > 1 ? 's' : ''}).` + (st.pid ? ' Saved to the patient’s file.' : ''), 5000)).catch(e => toast('PDF made, but saving to the record failed: ' + e.message, 7000));
+  const done = () => persist(kinds).then(() => toast(`PDF ready (${np} page${np > 1 ? 's' : ''}).` + (st.pid ? ' Saved to the patient’s file.' : ''), 5000)).catch(e => toast('PDF made, but saving to the record failed: ' + e.message, 7000));
   if (navigator.maxTouchPoints > 0 && navigator.canShare && navigator.canShare({ files: [file] })) {
     navigator.share({ files: [file], title: 'Clinic print' }).then(done, e => {
       if (e && e.name === 'AbortError') { releaseControl(claim); return; }
@@ -611,13 +692,15 @@ async function persist(kinds) {
       const rec = await saveRec('rx', { pid, date: iso, rx_drug: rows.map(r => r.n + (r.s ? ' (' + r.s.split(' · ')[0] + ')' : '')), rx_sig: rows.map(r => [r.B && 'B ' + r.B, r.L && 'L ' + r.L, r.D && 'D ' + r.D].filter(Boolean).join(' · ') || (r.s.split(' · ')[1] || '')), rx_qty: rows.map(r => r.a), rx_notes: '', pad: { rows, follow: st.v.follow || '' } }, st.rxId || undefined);
       st.rxId = rec.id;
     }
+    if (pid) await CLIN.fromRx(pid, iso, rows.map(r => ({ name: r.n, generic: r.m ? byId[r.m.id]?.gname || '' : '', sig: !r.m && CLIN.medParse('x 1 mg ' + r.s).meals ? r.s : [[r.B && r.B + ' breakfast', r.L && r.L + ' lunch', r.D && r.D + ' dinner'].filter(Boolean).join(', '), ...r.s.split(' · ').slice(1)].filter(Boolean).join(' · ') || r.s, days: r.m ? r.m.days : CLIN.medParse(r.n + ' ' + r.s).days })));
     await learn(rows);
   }
+  if (kinds.includes('req') && pid) await persistReq();
   for (const kind of ['cert', 'ref']) {
     if (!kinds.includes(kind)) continue;
     const ref = kind === 'ref', v = {}, k = {};
-    Object.keys(st.v).forEach(id => { if (!/^r\d+[nsBLDa]$/.test(id) && st.v[id]) v[id] = st.v[id]; });
-    Object.keys(st.k).forEach(id => { if (st.k[id]) k[id] = true; });
+    Object.keys(st.v).forEach(id => { if (!/^r\d+[nsBLDa]$/.test(id) && !/^rq_/.test(id) && st.v[id]) v[id] = st.v[id]; });
+    Object.keys(st.k).forEach(id => { if (st.k[id] && !id.startsWith('q_')) k[id] = true; });
     const ctl = ref ? '' : (st.v.control_no || '');
     const body = ref ? `Referral to Dr. ${v.to_dr || ''}${v.specialty ? ' (' + v.specialty + ')' : ''}: ${v.diagnosis_1 || ''}` : `Medical certificate ${ctl}: ${[v.diagnosis_1, v.diagnosis_2].filter(Boolean).join('; ')}`;
     if (pid) {
@@ -627,6 +710,10 @@ async function persist(kinds) {
       if (!st.certId) { const rec = await saveRec('cert', { pid: '', date: iso, ctype: 'Certificate (walk-in)', ctl, ledger: true }); st.certId = rec.id; }
     }
   }
+}
+async function persistReq() {
+  const tests = Object.entries(REQID).filter(([, id]) => st.k[id]).map(([t]) => t).concat([st.v.rq_o1, st.v.rq_o2].map(x => (x || '').trim()).filter(Boolean));
+  const rec = await saveRec('req', { pid: st.pid, date: parseDisp(st.v.date) || today(), tests, dx: st.v.diagnosis_1 || '', ins: st.v.rq_ins || '' }, st.reqId || undefined); st.reqId = rec.id;
 }
 async function learn(rows) {
   const u = { ...usual() }; let ch = false;
@@ -639,9 +726,9 @@ function html() {
   const pk = (k, t) => `<label class="pk"><input type="checkbox" data-pk="${k}"> ${t}</label>`;
   const seg = (m, t) => `<button type="button" class="segb" data-act="pw-mode" data-mode="${m}" aria-pressed="${(S.settings.mode || 'full') === m}">${t}</button>`;
   return `<div id="pw-root">
-  <div class="row sp"><h1>Print</h1><span class="mut sm">A5 · Rx, certificate, referral · <a href="https://claude.ai/artifact/KCZ6GVMRrdtcv3jzPD3CRD" target="_blank" rel="noopener">Mercado Clinic Pad ↗</a></span></div>
+  <div class="row sp"><h1>Clinic Pad</h1><span class="mut sm">A5 · works offline · <a href="https://claude.ai/artifact/KCZ6GVMRrdtcv3jzPD3CRD" target="_blank" rel="noopener">Standalone Clinic Pad ↗</a></span></div>
   <div class="card pstrip">
-    <div class="row"><b>Print:</b>${pk('rx', 'Prescription')}${pk('cert', 'Medical Certificate')}${pk('ref', 'Referral')}</div>
+    <div class="row"><b>Print:</b>${pk('rx', 'Prescription')}${pk('cert', 'Medical Certificate')}${pk('ref', 'Referral')}${pk('req', 'Lab / Imaging Request')}</div>
     <div class="row" style="margin-top:10px">
       <input id="pw-pt" list="pw-ptlist" placeholder="Patient (blank = walk-in)" autocomplete="off" style="flex:1;min-width:220px">
       <datalist id="pw-ptlist"></datalist>
@@ -652,13 +739,12 @@ function html() {
       <button class="btn primary" type="button" data-act="pw-save" style="margin-left:auto">Save PDF</button></div>
   </div>
   <div id="pw-alerts"></div>
-  <div class="card" style="border-color:var(--pri)"><b>Mercado Clinic Pad</b> <span class="mut sm">your Rx pad: formulary, learned usage, lookups, certificate numbering</span>
-    <p class="sm mut" style="margin:6px 0 10px">Tap the button: the patient block is copied and the Pad opens. In the Pad tap <b>From EMR</b> and paste: name, age, sex, address, Dx and follow-up fill in. The details pass through your clipboard only; the Pad stores none of them.</p>
-    <label class="f" style="margin:0 0 10px"><span>Medications to write in the Pad (one per line, taken from the Plans box and from lines under Tx or Rx. Check the list: it is what the Pad will write)</span><textarea id="pw-meds" rows="4" placeholder="e.g. Amlodipine 10 mg 1 tab OD x 30 days"></textarea></label>
+  <div class="card" id="pw-src"><b>Medicines from the visit</b> <span class="mut sm">one per line; edit freely</span>
+    <label class="f" style="margin:8px 0 10px"><span class="sr">Medicines, one per line</span><textarea id="pw-meds" rows="4" placeholder="e.g. Amlodipine 10 mg 1 tab OD x 30 days"></textarea></label>
     <div id="pw-medcheck"></div>
-    <button class="btn primary" type="button" data-act="mcp-open">Open in Mercado Clinic Pad ↗</button></div>
-  <h2 style="margin-top:18px">Built-in print <span class="mut sm">(offline fallback with its own Rx pad; certificates here are numbered 2026-E0001…, separate from the Pad)</span></h2>
-  <section id="pw-rx"><h3>Prescription</h3>
+    <div class="row"><button class="btn primary" type="button" data-act="pw-fillmeds">Write on the pad ↓</button><button class="btn" type="button" data-act="pw-repeat">Repeat last Rx…</button></div>
+    <p class="sm mut" style="margin:8px 0 0">Strengths are never changed. A frequency or number of days you did not write stays blank.</p></div>
+  <section id="pw-rx"><div class="row sp"><h2>Prescription</h2><span class="seg" id="pw-pages"></span></div>
     <div class="card" id="pw-tools">
       <div class="row sp"><b id="pw-linelabel">Line 1</b><button class="btn sm" type="button" data-act="pw-clearrow">Clear line</button></div>
       <p class="mut sm" id="pw-empty">Tap a numbered line on the pad and type a brand or generic name. Add <b>bid</b>, <b>tid</b>, <b>hs</b> or <b>14d</b> to set frequency and days in one go. Dose and amount are suggestions: check them for this patient.</p>
@@ -671,7 +757,7 @@ function html() {
       </div>
       <div class="row" style="margin-top:8px">${[7, 14, 30, 60, 90].map(d => `<button class="pchip" type="button" data-act="pw-days" data-d="${d}">${d} d</button>`).join('')}</div>
     </div>
-    <div class="shwrap"><div id="sh-rx"></div></div>
+    <div class="shwrap"><div id="sh-rx"></div></div><div id="pw-ahint"></div>
     <div class="row" style="justify-content:center;margin:10px 0"><span class="mut sm">Follow-up</span>
       ${[['d', 7, '1 wk'], ['d', 14, '2 wks'], ['m', 1, '1 mo'], ['m', 2, '2 mo'], ['m', 3, '3 mo']].map(([u, n, t]) => `<button class="pchip" type="button" data-act="pw-fu" data-u="${u}" data-n="${n}">${t}</button>`).join('')}
       <input type="date" id="pw-fudate" aria-label="Follow-up date"><button class="pchip" type="button" data-act="pw-fu" data-u="x">Clear</button></div>
@@ -681,6 +767,9 @@ function html() {
   </section>
   <section id="pw-cert"><h2>Medical Certificate</h2><div class="row" style="margin-bottom:8px"><button class="btn sm" type="button" data-act="pw-today">Today</button><span class="mut sm">Control number is assigned when you Save PDF and is never reused.</span></div><div class="shwrap"><div id="sh-cert"></div></div></section>
   <section id="pw-ref"><h2>Referral</h2><div class="shwrap"><div id="sh-ref"></div></div></section>
+  <section id="pw-req"><h2>Lab / Imaging Request</h2><div class="row" style="margin-bottom:8px"><span class="mut sm">Common sets</span>${Object.keys(PANELS).map(k => `<button class="pchip" type="button" data-act="pw-panel" data-k="${k}">${k}</button>`).join('')}<button class="pchip" type="button" data-act="pw-panel" data-k="">Clear</button></div><div class="shwrap"><div id="sh-req"></div></div></section>
+  <div class="card"><b>Standalone Mercado Clinic Pad</b><p class="sm mut" style="margin:6px 0 10px">Kept as your backup and for walk-ins. The button copies the patient details and the medicines above; in the Pad tap <b>From EMR</b> and paste. Its certificates keep the plain numbers (2026-0015…); certificates made here use 2026-E0001…, so they never clash.</p>
+    <button class="btn" type="button" data-act="mcp-open">Open in the standalone Pad ↗</button></div>
   <p class="mut sm">Name, age, sex, address and date are typed once and shared by every page. Saved PDFs contain patient identifiers (RA 10173): keep them on your own device. The PDF file name carries no patient details. Generic names and doses come from your formulary list and are suggestions only; the physician verifies every line.</p>
   </div>`;
 }
@@ -765,14 +854,15 @@ function mcpText() {
   return 'MCPEMR1\n' + JSON.stringify({ n: v.name || '', a: v.age || '', s: v.sex || '', ad: v.address || '', fu: v.follow || '', rx: medLinesNow(), dx: [v.diagnosis_1, v.diagnosis_2].filter(Boolean), al: p && p.allergies ? p.allergies : '' });
 }
 function showSections() {
-  ['rx', 'cert', 'ref'].forEach(k => { const s = document.getElementById('pw-' + k); if (s) s.hidden = !pick[k]; });
+  KINDS.forEach(k => { const s = document.getElementById('pw-' + k); if (s) s.hidden = !pick[k]; });
+  const src = document.getElementById('pw-src'); if (src) src.hidden = !pick.rx;
   $$('#pw-root [data-pk]').forEach(i => { i.checked = !!pick[i.dataset.pk]; });
   try { localStorage.setItem('emr:pick', JSON.stringify(pick)); } catch { }
   if (!picked().length && document.getElementById('pw-alerts')) document.getElementById('pw-alerts').insertAdjacentHTML('afterbegin', '');
   scaleSheets();
 }
 function resetState() {
-  st.v = {}; st.k = {}; st.rows = Array.from({ length: NROWS }, () => ({ m: null })); st.sel = 0; st.meds = ''; st.held = []; st.pid = ''; st.rxId = ''; st.certId = ''; st.refId = '';
+  st.v = {}; st.k = {}; st.rows = Array.from({ length: TROWS }, () => ({ m: null })); st.sel = 0; st.page = 0; st.reqId = ''; st.meds = ''; st.held = []; st.pid = ''; st.rxId = ''; st.certId = ''; st.refId = '';
   st.v.date = disp(new Date());
 }
 function initPatient(pid, encId) {
@@ -790,7 +880,7 @@ function initPatient(pid, encId) {
 }
 function loadFrom(id) {
   const r = S.rec.get(id); if (!r || r.deleted) return;
-  if (r.pad) { r.pad.rows.slice(0, NROWS).forEach((x, i) => { st.rows[i] = { m: x.m || null }; st.v['r' + i + 'n'] = x.n; st.v['r' + i + 's'] = x.s; st.v['r' + i + 'B'] = x.B; st.v['r' + i + 'L'] = x.L; st.v['r' + i + 'D'] = x.D; st.v['r' + i + 'a'] = x.a; st.rows[i].name = x.n; }); pick.rx = true; }
+  if (r.pad) { r.pad.rows.slice(0, TROWS).forEach((x, i) => { st.rows[i] = { m: x.m || null }; st.v['r' + i + 'n'] = x.n; st.v['r' + i + 's'] = x.s; st.v['r' + i + 'B'] = x.B; st.v['r' + i + 'L'] = x.L; st.v['r' + i + 'D'] = x.D; st.v['r' + i + 'a'] = x.a; st.rows[i].name = x.n; }); pick.rx = true; }
   if (r.padc) { const skip = ['control_no', 'date', 'name', 'age', 'address', 'sex']; Object.entries(r.padc.v || {}).forEach(([k, v]) => { if (!skip.includes(k)) st.v[k] = v; }); Object.entries(r.padc.k || {}).forEach(([k, v]) => { if (k !== 'male' && k !== 'female') st.k[k] = v; }); pick[r.padc.kind] = true; }
 }
 function fillPatientList() {
@@ -805,17 +895,19 @@ async function mount(q) {
   const p = q.get('p'), from = q.get('from'), enc = q.get('enc');
   if (p && (p !== st.pid || (enc && enc !== st.enc))) { initPatient(p, enc); st.enc = enc || ''; }
   else if (!st.mounted) resetState();
-  if (from || enc) { if (from) loadFrom(from); history.replaceState(null, '', '#/print' + (p ? '?p=' + p : '')); }
+  const dc = q.get('dc'); if (dc || enc) pick.rx = true;
+  if (dc) { const x = S.rec.get(dc); if (x) { st.meds = arr(x.homeMeds).join('\n'); st.held = []; if (x.dcfu) st.v.follow = disp(new Date(x.dcfu + 'T00:00')); if (x.dcDx) { const d = lines(x.dcDx); st.v.diagnosis_1 = (d[0] || '').slice(0, 120); st.v.diagnosis_2 = (d[1] || '').slice(0, 120); } } }
+  if (from || enc || dc) { if (from) loadFrom(from); history.replaceState(null, '', '#/print' + (p ? '?p=' + p : '')); }
   st.mounted = true;
   const root = document.getElementById('pw-root'); if (!root) return;
-  ['rx', 'cert', 'ref'].forEach(renderSheet);
+  KINDS.forEach(renderSheet);
   if (!st.v.control_no || !st.auto) refreshControl(); else setValue('control_no', st.v.control_no);
   fillPatientList();
   const mt = document.getElementById('pw-meds'); if (mt) { mt.value = st.meds || ''; mt.addEventListener('input', () => { st.meds = mt.value; medCheck(); }); }
   const pt = document.getElementById('pw-pt'); if (st.pid) pt.value = pname(S.rec.get(st.pid)) + (S.rec.get(st.pid).dob ? ' · ' + age(S.rec.get(st.pid).dob) : '');
   pt.addEventListener('change', () => { const x = findPatient(pt.value); if (x) { initPatient(x.id); remountSheets(); const m = document.getElementById('pw-meds'); if (m) m.value = st.meds || ''; medCheck(); } else if (!pt.value.trim() && st.pid) { initPatient(''); remountSheets(); } });
   document.getElementById('pw-signer').value = String(st.signer);
-  document.getElementById('pw-signer').addEventListener('change', e => { st.signer = +e.target.value; try { localStorage.setItem('emr:signer', String(st.signer)); } catch { } ['cert', 'ref'].forEach(renderSheet); });
+  document.getElementById('pw-signer').addEventListener('change', e => { st.signer = +e.target.value; try { localStorage.setItem('emr:signer', String(st.signer)); } catch { } ['cert', 'ref', 'req'].forEach(renderSheet); });
   $$('#pw-root [data-pk]').forEach(i => i.addEventListener('change', () => { pick[i.dataset.pk] = i.checked; showSections(); }));
   ['pw-meals', 'pw-qty', 'pw-days', 'pw-timing'].forEach(id => document.getElementById(id).addEventListener(id === 'pw-meals' ? 'change' : 'input', toolChange));
   document.getElementById('pw-fudate').addEventListener('change', e => { if (e.target.value) setValue('follow', disp(new Date(e.target.value + 'T00:00'))); });
@@ -823,7 +915,7 @@ async function mount(q) {
   showSections(); syncTools(); alerts(); medCheck();
 }
 function remountSheets() {
-  ['rx', 'cert', 'ref'].forEach(renderSheet); refreshControl();
+  KINDS.forEach(renderSheet); refreshControl();
   const pt = document.getElementById('pw-pt'), p = S.rec.get(st.pid); if (pt && p) pt.value = pname(p) + (p.dob ? ' · ' + age(p.dob) : '');
   syncTools(); alerts();
 }
@@ -831,6 +923,18 @@ function remountSheets() {
 /* ================= actions ================= */
 Object.assign(ACTIONS, {
   'pw-save': () => savePdf(),
+  'pw-page': el => { goPage(+el.dataset.n); st.sel = st.page * NROWS; syncTools(); },
+  'pw-fillmeds': () => { const ls = medLinesNow(); if (!ls.length) { toast('No medicines in the box above.'); return; } const have = new Set(); for (let i = 0; i < TROWS; i++) have.add(norm(st.v['r' + i + 'n'] || '')); const nw = ls.filter(l => !have.has(norm(CLIN.medParse(l).head))); if (!nw.length) { toast('Those medicines are already on the pad.'); return; } fillLines(nw); },
+  'pw-panel': el => { Object.values(REQID).forEach(id => { if (!el.dataset.k) setCheck(id, false); }); (PANELS[el.dataset.k] || []).forEach(t => setCheck(REQID[t], true)); },
+  'pw-repeat': () => {
+    const p = S.rec.get(st.pid); if (!p) { toast('Choose the patient first.'); return; }
+    const last = forPatient(st.pid).filter(r => r.type === 'rx').sort(byDateDesc)[0]; if (!last) { toast('No earlier prescription for this patient.'); return; }
+    const n = last.pad ? last.pad.rows.map(x => [x.n, [x.B && 'B ' + x.B, x.L && 'L ' + x.L, x.D && 'D ' + x.D].filter(Boolean).join(' · ') || x.s, x.a]) : arr(last.rx_drug).map((d, i) => [d, arr(last.rx_sig)[i] || '', arr(last.rx_qty)[i] || '']);
+    dialog(`<h2 style="margin-top:0">Repeat the prescription of ${escx(fmtDate(last.date))}</h2><form data-submit="padrep" data-id="${last.id}" class="fgrid">
+      ${n.map((x, i) => `<div class="mrow" style="grid-template-columns:minmax(0,1fr) 150px;align-items:center"><div><b>${escx(x[0])}</b><div class="sm mut">${escx([x[1], x[2]].filter(Boolean).join(' · '))}</div></div><label class="f"><span class="sr">Action</span><select name="a${i}"><option value="c">Continue</option><option value="s">Stop</option><option value="k">Leave out</option></select></label></div>`).join('')}
+      <p class="sm mut" style="margin:0">Continue writes the line on the pad, where you can still change it. Stop also marks it stopped in the medication list. Leave out does neither.</p>
+      <div class="row"><button class="btn primary" type="submit">Apply</button><button class="btn" type="button" data-act="close-dlg">Cancel</button></div></form>`);
+  },
   'med-add': el => { const t = document.getElementById('pw-meds'); t.value = (t.value.trim() ? t.value.trim() + '\n' : '') + el.dataset.t; st.meds = t.value; medCheck(); },
   'mcp-open': () => {
     if (medLinesNow().length > 40) { toast('The Pad takes up to 40 medicines. Shorten the list first.', 7000); return; }
@@ -873,6 +977,25 @@ function settingsCard() {
     <div class="grid">${fld('Device code (one letter, default E)', 'code', st.dev || '')}</div><div><button class="btn" type="submit">Save device code</button></div></form></div>`;
 }
 Object.assign(SUBMITS, {
+  async padgen(f) {
+    const o = getForm(f), add = [];
+    for (const k in o) { const i = +k.slice(1), g = o[k].trim(), n = st.v['r' + i + 'n'], m = st.rows[i].m, it = m && byId[m.id]; if (!g) { st.rows[i].gok = true; if (it) it.gname = it.gen; continue; }
+      if (it) { const s0 = it.strengths.map(s => s.s + (s.meals ? '@' + s.meals : '')).join(';'); add.push([it.gen, s0, it.form, g, it.cls, it.qty ?? '', it.meals, it.days, it.timing, it.freq, it.amt, it.flag].join('|')); it.gname = g; genRow(i); }
+      else { setValue('r' + i + 's', (g + (st.v['r' + i + 's'] ? ' · ' + st.v['r' + i + 's'] : '')).slice(0, 160)); const p = CLIN.medParse(n); add.push([p.name.toUpperCase(), p.dose || '', '', g, 'Added', p.qty ?? 1, p.meals || 'B', p.days ?? 0].join('|')); } }
+    if (add.length) await saveSettings({ formAdd: [String(S.settings.formAdd || '').trim(), ...add].filter(Boolean).join('\n') });
+    closeDialog(); savePdf(true);
+  },
+  async padrep(f) {
+    const o = getForm(f), r = S.rec.get(f.dataset.id), stop = []; let n = 0, full = 0;
+    const src = r.pad ? r.pad.rows : arr(r.rx_drug).map((d, i) => ({ n: d, s: arr(r.rx_sig)[i] || '', a: arr(r.rx_qty)[i] || '', B: '', L: '', D: '' }));
+    src.forEach((x, k) => {
+      if (o['a' + k] === 's') { stop.push(x.n); return; } if (o['a' + k] !== 'c') return;
+      const i = freeRow(); if (i < 0) { full++; return; }
+      st.rows[i] = { m: x.m ? { ...x.m } : null, name: x.n, gen: x.n }; ['n', 's', 'B', 'L', 'D', 'a'].forEach(c => setValue('r' + i + c, x[c] || '')); n++;
+    });
+    if (stop.length) await CLIN.stop(st.pid, stop);
+    closeDialog(); renderSheet('rx'); syncTools(); alerts(); toast(`${n} line${n === 1 ? '' : 's'} written${stop.length ? ', ' + stop.length + ' marked stopped' : ''}${full ? ', ' + full + ' did not fit' : ''}. Check doses and amounts.`, 7000);
+  },
   async padset(f) {
     const o = getForm(f);
     await saveSettings({ lh: { d1: o.d1, d1s: o.d1s, d2: o.d2, d2s: o.d2s, left: o.left, right: o.right, sig: o.sig, lic: o.lic, ptr: o.ptr, lic2: o.lic2 }, supply: +o.supply || 90, ox: +o.ox || 0, oy: +o.oy || 0, formAdd: o.formAdd || '' });
@@ -884,5 +1007,5 @@ Object.assign(SUBMITS, {
   },
 });
 
-window.PADWB = { html, mount, settingsCard, nextControl, _t: { medScan, allergyHits, parseQuery, search, formulary, nextControl, pageContent, buildPdf, st, LAYOUT, parseDisp, quickFill, fillRow, genRow, savePdf, persist } };
+window.PADWB = { html, mount, settingsCard, nextControl, formulary, allergyHits, ps, n2, tw, fitZ, wrapTxt, LH, _t: { medScan, allergyHits, parseQuery, search, formulary, nextControl, pageContent, buildPdf, st, LAYOUT, parseDisp, quickFill, fillLine, fillLines, pagesUsed, noGeneric, fillRow, genRow, savePdf, persist } };
 })();

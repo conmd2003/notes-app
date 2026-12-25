@@ -5,8 +5,8 @@
      they leave the app, then handed to the OS share sheet (Save to Files -> iCloud Drive) or downloaded.
    - Import merges per record (newest updatedAt wins) or replaces everything. */
 
-const VERSION = '1.1.0', SCHEMA = 1, KDF_ITER = 600000, MAGIC = 'EMRBAK';
-const TYPES = ['patient', 'encounter', 'preop', 'rx', 'cert', 'appt'];
+const VERSION = '1.4.0', SCHEMA = 2, KDF_ITER = 600000, MAGIC = 'EMRBAK';
+const TYPES = ['patient', 'encounter', 'preop', 'rx', 'cert', 'appt', 'medlist', 'lab', 'photo', 'req', 'admission', 'round', 'claim'];
 
 /* ---------- helpers ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -60,11 +60,12 @@ const idb = {
       t.onerror = t.onabort = () => rej(t.error);
     });
   },
-  all: store => idb.run(store, 'readonly', s => s.getAll()),
-  get: (store, k) => idb.run(store, 'readonly', s => s.get(k)),
-  put: (store, v, k) => idb.run(store, 'readwrite', s => s.put(v, k)),
+  // When the records on the device are encrypted (secure.js), everything passes through SEC here and nowhere else.
+  async all(store) { const a = await idb.run(store, 'readonly', s => s.getAll()); if (store !== 'records') return a; const out = []; for (let i = 0; i < a.length; i += 200) out.push(...await Promise.all(a.slice(i, i + 200).map(SEC.decRec))); return out; },
+  async get(store, k) { const v = await idb.run(store, 'readonly', s => s.get(k)); return store === 'meta' ? SEC.decMeta(k, v) : SEC.decRec(v); },
+  async put(store, v, k) { if (SEC.on) { if (!SEC.open) throw new Error('The records are locked.'); v = store === 'records' ? await SEC.encRec(v) : SEC.own(k) ? await SEC.encMeta(k, v) : v; } return idb.run(store, 'readwrite', s => s.put(v, k)); },
   clear: store => idb.run(store, 'readwrite', s => s.clear()),
-  putMany: (store, arr) => idb.run(store, 'readwrite', s => { arr.forEach(v => s.put(v)); }),
+  async putMany(store, arr, wipeFirst) { if (SEC.on) { if (!SEC.open) throw new Error('The records are locked.'); arr = await Promise.all(arr.map(SEC.encRec)); } return idb.run(store, 'readwrite', s => { if (wipeFirst) s.clear(); arr.forEach(v => s.put(v)); }); },
 };
 const setMeta = (k, v) => idb.put('meta', v, k);
 
@@ -104,11 +105,11 @@ const dirtyCount = () => {
 const te = new TextEncoder(), td = new TextDecoder(), AAD = te.encode('EMRBAK1');
 const b64 = buf => { const a = new Uint8Array(buf); let s = ''; for (let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode.apply(null, a.subarray(i, i + 0x8000)); return btoa(s); };
 const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-async function deriveKey(pass, salt, iter) {
-  const base = await crypto.subtle.importKey('raw', te.encode(pass.normalize('NFKC')), 'PBKDF2', false, ['deriveKey']);
-  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: iter }, base,
-    { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']); // non-extractable
+async function deriveRaw(pass, salt, iter) {
+  const base = await crypto.subtle.importKey('raw', te.encode(pass.normalize('NFKC')), 'PBKDF2', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: iter }, base, 256));
 }
+async function deriveKey(pass, salt, iter) { const raw = await deriveRaw(pass, salt, iter), k = await SEC.imp(raw); SEC.RAW.set(k, raw); return k; }   // non-extractable; the raw bytes stay in memory only
 async function aesEnc(key, bytes) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: AAD }, key, bytes);
@@ -123,6 +124,7 @@ async function makeVault(pass, salt, iter) {
 }
 async function saveVault(v) {
   S.vault = v;
+  await SEC.rewrapPass(v);
   try { await setMeta('vault', v); }
   catch (e) { await setMeta('vault', { ...v, key: null }); } // key not storable here: salt kept, passphrase asked per session
 }
@@ -230,7 +232,7 @@ function planMerge(payload) {
   return { st, apply, settings };
 }
 const countTypes = recs => TYPES.map(t => [t, recs.filter(r => r && r.type === t && !r.deleted).length]);
-const TYPE_LABEL = { patient: 'Patients', encounter: 'Encounters', preop: 'Preop evaluations', rx: 'Prescriptions', cert: 'Certificates', appt: 'Appointments' };
+const TYPE_LABEL = { patient: 'Patients', encounter: 'Encounters', preop: 'Preop evaluations', rx: 'Prescriptions', cert: 'Certificates', appt: 'Appointments', medlist: 'Medication lists', lab: 'Laboratory results', photo: 'Photos', req: 'Lab / imaging requests', admission: 'Admissions', round: 'Ward rounds', claim: 'PhilHealth claims' };
 
 /* ---------- dialogs: vault, unlock, import ---------- */
 function setupVaultDlg(done, changing) {
@@ -268,7 +270,7 @@ function importDlg() {
 }
 function importPreview() {
   const { payload } = pendingImport, plan = planMerge(payload), st = plan.st;
-  const rows = countTypes(payload.records).map(([t, n]) => `<tr><td>${TYPE_LABEL[t]}</td><td>${n}</td></tr>`).join('');
+  const rows = countTypes(payload.records).filter(x => x[1]).map(([t, n]) => `<tr><td>${TYPE_LABEL[t]}</td><td>${n}</td></tr>`).join('');
   dialog(`<h2 style="margin-top:0">Backup decrypted</h2>
   <p class="sm mut">Made ${fmtDT(payload.exportedAt)} on another or this device (app v${esc(payload.appVersion || '?')}).</p>
   <table class="t"><tr><th>In the file</th><th>Count</th></tr>${rows}</table>
@@ -283,7 +285,7 @@ async function applyImport(mode) {
   const { payload, key, salt, iter } = pendingImport, plan = planMerge(payload);
   if (mode === 'replace') {
     const valid = payload.records.filter(r => r && typeof r.id === 'string' && TYPES.includes(r.type) && typeof r.updatedAt === 'number');
-    await idb.clear('records'); await idb.putMany('records', valid);
+    await idb.putMany('records', valid, true);
     S.rec = new Map(valid.map(r => [r.id, r]));
     if (payload.settings) { S.settings = { ...DEFAULT_SETTINGS, ...payload.settings }; await setMeta('settings', S.settings); }
     S.lastBackupAt = payload.exportedAt; await setMeta('lastBackupAt', S.lastBackupAt);
@@ -418,19 +420,22 @@ function patientForm(id) {
   </form>`;
 }
 
-const REC_META = { encounter: ['Visit', 'enc'], preop: ['Preop', 'pre'], rx: ['Rx', 'rx'], cert: ['Cert', 'cert'], appt: ['Appt', 'appt'] };
+const REC_META = { encounter: ['Visit', 'enc'], preop: ['Preop', 'pre'], rx: ['Rx', 'rx'], cert: ['Cert', 'cert'], appt: ['Appt', 'appt'], lab: ['Lab', 'lab'], req: ['Request', 'req'], admission: ['Admitted', 'adm'] };
 function recSummary(r) {
   if (r.type === 'encounter') { const n = normEnc(r); return n.cc || n.dx || 'Clinic visit'; }
   if (r.type === 'preop') return `${r.procedure || 'Preop evaluation'}`;
   if (r.type === 'rx') return arr(r.rx_drug).filter(Boolean).join('; ') || 'Prescription';
   if (r.type === 'cert') return (r.ctype || 'Certificate') + (r.ctl ? ' ' + r.ctl : '');
   if (r.type === 'appt') return r.reason || 'Appointment';
+  if (r.type === 'lab') return CLIN.LAB.filter(l => r[l[0]] !== '' && r[l[0]] != null).map(l => l[1] + ' ' + r[l[0]]).slice(0, 5).join(', ') || r.note || 'Results';
+  if (r.type === 'req') return arr(r.tests).join(', ') || 'Request';
+  if (r.type === 'admission') return `${r.hospital || 'Hospital'}: ${r.dcDx || r.admitDx || 'Admission'}`;
   return '';
 }
 function patientView(id) {
   const p = S.rec.get(id);
   if (!p || p.deleted) return '<p>Patient not found.</p>';
-  const items = forPatient(id).sort(byDateDesc);
+  const items = forPatient(id).filter(r => REC_META[r.type]).sort(byDateDesc);
   return UI.patient(p, items);
 }
 
@@ -744,10 +749,12 @@ function settingsView() {
       <div><button class="btn primary" type="submit">Save letterhead</button></div>
     </form></div>
   ${SAFETY.card()}
+  ${CLIN.card()}
+  ${WARD.card()}
   ${PADWB.settingsCard()}
   ${window.CLAUDEAI ? CLAUDEAI.card() : ''}
   <div class="card"><h2 style="margin-top:0">This device</h2>
-    <div class="sm">Version ${VERSION} · storage ${S.persisted === true ? 'marked persistent' : 'not guaranteed persistent (back up regularly)'} · device ${esc((S.deviceId || '').slice(0, 8))}<br>
+    <div class="sm">Version ${VERSION} · ${SEC.on ? 'records encrypted' : 'records not encrypted'} on this device · storage ${S.persisted === true ? 'marked persistent' : 'not guaranteed persistent (back up regularly)'} · device ${esc((S.deviceId || '').slice(0, 8))}<br>
     ${S.rec.size} records stored in this browser. On iPad/iPhone, install via Share ▸ Add to Home Screen so Safari does not evict the data.</div>
     <div style="margin-top:10px"><button class="btn danger sm" data-act="wipe">Erase all data on this device…</button></div></div>`;
 }
@@ -923,7 +930,7 @@ function docHTML(r) {
     const L = preopLogic(r), meds = arr(r.med_drug).map((d, i) => ({ d, i: arr(r.med_inst)[i] })).filter(x => x.d);
     return `<div class="sheet">${letterhead()}<h1>PREOPERATIVE MEDICAL EVALUATION</h1>${ptBlock(p, r.date)}
     <p><b>Procedure:</b> ${esc(r.procedure || '')}${r.surgeon ? ' &nbsp;·&nbsp; <b>Surgeon/facility:</b> ' + esc(r.surgeon) : ''} &nbsp;·&nbsp; <b>Urgency:</b> ${esc(r.urgency || '')}</p>
-    ${p.comorbid ? `<h2>Comorbidities</h2><div class="pre">${esc(p.comorbid)}</div>` : ''}${p.meds ? `<h2>Current medications</h2><div class="pre">${esc(p.meds)}</div>` : ''}${p.allergies ? `<p><b>Allergies:</b> ${esc(p.allergies)}</p>` : ''}
+    ${p.comorbid ? `<h2>Comorbidities</h2><div class="pre">${esc(p.comorbid)}</div>` : ''}${CLIN.medsText(p) ? `<h2>Current medications</h2><div class="pre">${esc(CLIN.medsText(p))}</div>` : ''}${p.allergies ? `<p><b>Allergies:</b> ${esc(p.allergies)}</p>` : ''}
     <h2>Cardiac risk</h2><table>${RCRI.map(([k, t]) => `<tr><td style="width:28px">${yn(r[k])}</td><td>${t}</td></tr>`).join('')}
     <tr><td colspan="2"><b>RCRI ${L.rcri}/6</b> (reference rates ${RCRI_RATES.lee[L.band]} Lee 1999; ${RCRI_RATES.ccs[L.band]} CCS 2017) · Overall risk: <b>${L.risk}</b>${L.unstable.length ? ' · <b>Unstable condition:</b> ' + esc(L.unstable.join(', ')) : ''}</td></tr></table>
     <p><b>Functional capacity:</b> ${esc({ adequate: 'Adequate (≥4 METs / DASI >34)', poor: 'Poor (<4 METs / DASI ≤34)', unknown: 'Unknown' }[r.fc] || '')}${L.dasi ? ` · DASI ${L.dasi.score.toFixed(1)} (~${L.dasi.mets.toFixed(1)} METs)` : ''}</p>
@@ -954,6 +961,7 @@ function route(parts, q) {
   if (!a) return q.get('d') ? ['today', todayView(q.get('d'))] : ['dash', UI.dashboard()];
   if (a === 'patients') return ['patients', patientsView()];
   if (a === 'patient') return ['patients', b === 'new' ? patientForm() : c === 'edit' ? patientForm(b) : patientView(b)];
+  if (EXT[a]) return EXT[a](parts, q);
   if (REC_META[a]) return ['patients', recordView(a, b || 'new', q)];
   if (a === 'print') return ['print', PADWB.html()];
   if (a === 'settings') return ['settings', settingsView()];
@@ -969,14 +977,14 @@ function render() {
   $('#app').innerHTML = shell(active, main);
   window.scrollTo(0, 0);
   const lf = $('form[data-live]'); if (lf) LIVE[lf.dataset.live]?.(lf);
-  SAFETY.watch(lf && ['encounter', 'preop'].includes(lf.dataset.live) ? lf : null);
+  SAFETY.watch(lf && SAFETY.LIVEF.includes(lf.dataset.live) ? lf : null);
   if (active === 'print') PADWB.mount(new URLSearchParams(qs || '')).catch(e => { console.error(e); toast('Print page error: ' + e.message, 7000); });
 }
 
 /* ---------- event wiring ---------- */
 const after = async (f, rec, e, backHash) => {
   const mode = e.submitter?.value;
-  if (mode === 'pad') { location.hash = `#/print?p=${rec.pid}&enc=${rec.id}`; toast('Saved. Tap “Open in Mercado Clinic Pad” (or use the built-in print) with this visit’s Dx.'); }
+  if (mode === 'pad') { location.hash = `#/print?p=${rec.pid}&enc=${rec.id}`; toast('Saved. The medicines and Dx of this visit are on the Clinic Pad page.'); }
   else if (mode === 'print') { location.hash = `#/${rec.type}/${rec.id}`; setTimeout(() => doPrint(docHTML(rec)), 120); toast('Saved'); }
   else { location.hash = backHash; toast('Saved'); }
 };
@@ -1186,7 +1194,7 @@ const ACTIONS = {
 SUBMITS.wipe = async f => {
   if (getForm(f).w !== 'ERASE') return;
   await idb.clear('records'); await idb.clear('meta');
-  S.rec = new Map(); S.bkDir = null; S.settings = { ...DEFAULT_SETTINGS }; S.vault = null; S.lastBackupAt = 0; S.prepared = null; SAFETY.forget();
+  S.rec = new Map(); S.bkDir = null; S.settings = { ...DEFAULT_SETTINGS }; S.vault = null; S.lastBackupAt = 0; S.prepared = null; SAFETY.forget(); SEC.forget();
   S.deviceId = uid(); await setMeta('device', S.deviceId);
   closeDialog(); location.hash = '#/'; render(); toast('Device erased.');
 };
@@ -1228,14 +1236,18 @@ document.addEventListener('submit', e => {
 $('#dlg').addEventListener('close', () => { $('#dlg').innerHTML = ''; });
 
 /* ---------- init ---------- */
+async function loadData() {
+  S.rec = new Map(); (await idb.all('records')).forEach(r => S.rec.set(r.id, r));
+  S.settings = { ...DEFAULT_SETTINGS, ...(await idb.get('meta', 'settings') || {}) };
+  S.vault = await idb.get('meta', 'vault') || null;
+}
 (async function init() {
   // Wait until pad.js and claude.js have loaded too: the Backup and Print pages need them.
   if (document.readyState === 'loading') await new Promise(r => document.addEventListener('DOMContentLoaded', r, { once: true }));
   try {
     await idb.open();
-    (await idb.all('records')).forEach(r => S.rec.set(r.id, r));
-    S.settings = { ...DEFAULT_SETTINGS, ...(await idb.get('meta', 'settings') || {}) };
-    S.vault = await idb.get('meta', 'vault') || null;
+    SEC.setInfo(await idb.run('meta', 'readonly', s => s.get('sec')));
+    if (!SEC.on) await loadData();
     S.deviceId = await idb.get('meta', 'device');
     if (!S.deviceId) { S.deviceId = uid(); await setMeta('device', S.deviceId); }
     S.lastBackupAt = await idb.get('meta', 'lastBackupAt') || 0;
@@ -1245,7 +1257,7 @@ $('#dlg').addEventListener('close', () => { $('#dlg').innerHTML = ''; });
     $('#app').innerHTML = `<main><h1>Storage unavailable</h1><p class="err">${esc(e.message)}</p><p>This browser blocked local storage (private browsing?). Open the app in a normal window.</p></main>`;
     return;
   }
-  SAFETY.install(); UI.install(); await SAFETY.load();
+  SAFETY.install(); UI.install(); CLIN.install(); WARD.install(); await SAFETY.load();
   addEventListener('hashchange', render);
   render(); schedulePrepare();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => { });

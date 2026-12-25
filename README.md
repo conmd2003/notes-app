@@ -1,3 +1,22 @@
+# Mercado Medical Clinic EMR v1.4.0
+
+**Update every device.** Older versions cannot import a backup made by v1.4.0 (they ask you to update first). Backups from older versions still open here.
+New files: secure.js, clinical.js, ward.js, cf4.js, rates.js, cf4-1.jpg, cf4-2.jpg. Upload everything.
+
+- **Clinic Pad built in, now the main pad.** Medicines from the visit are written on the pad in one tap. Strengths are never changed; a frequency, quantity or duration you did not write stays blank. Up to 40 medicines on 4 numbered pages. Repeat last Rx (continue / stop / leave out). Lab / imaging request. Generic name asked for any brand without one (RA 6675) and remembered.
+- The standalone Mercado Clinic Pad is unchanged. Certificates here use 2026-E0001...; the standalone keeps the plain numbers.
+- **Current medication list**, updated by each saved prescription and discharge, with a log of changes.
+- **Admissions** (private patients): admit, ward rounds, one-line Seen today, discharge with medication reconciliation, follow-up in the calendar.
+- **CF4** typed over the official February 2020 form. Lists what is still blank; long text goes to a continuation sheet. Print on 8.5 x 13 in at Actual size. Read it before signing. CF5 is not included (the hospital prepares it).
+- **PhilHealth claims**: case rate from Circular 2024-0037, Annex A and C (medical ICD-10 codes only, no RVS), HCI and PF shares, 60-day filing countdown, status, Checked and collected. TAPAT 20% (Circular 2026-0023) is a tick box for admissions from Jan 1, 2027.
+- **Labs as numbers**, trends (BP, weight, labs, eGFR by CKD-EPI 2021), photos of results (they make backups larger).
+- **Drug alerts** are OFF until you review the list (Backup > Drug alerts). Not a complete interaction database. Allergy and duplicate-drug warnings are always on.
+- **Encryption of the records on the device**: optional, Backup tab, separately on each device. Needs a fresh backup, your backup passphrase, and a new PIN or password of 8 or more characters. If you lose both, nobody can recover the records.
+
+# Mercado Medical Clinic EMR v1.1.1
+
+- The banner and PIN screen now show Hippocrates with the staff of Asclepius. Nothing else changed.
+
 # Mercado Medical Clinic EMR v1.1.0 (MMC EMR)
 
 New file: ui.js. The icons folder and manifest also changed: upload everything.
