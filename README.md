@@ -1,3 +1,17 @@
+# Mercado Medical Clinic EMR v1.4.2
+
+Changed files: pad.js, app.js, sw.js, README.md. Your records, backups and settings are not touched.
+
+- **The drug name alone fills the prescription again.** Say or type the name and your saved dose, frequency and amount are written, in the visit's medicines, on a pad line and in "Type the whole plan". Whatever you say takes the place of the saved value.
+- **More than one preparation: you choose** (KENZAR: 50 mg, 100 mg or PLUS). Also asked when you give only the generic name, or when the name sounds like one in your list.
+- A strength you wrote is never changed. A strength not in your list, or directions the pad cannot read (every other day, tapering), stay exactly as typed.
+- Dictated text is read: "50 milligrams", "twice a day", "for one week", several drugs in one sentence.
+- A medicine from your list written in Plans without a dose is now carried to the pad.
+- New medicines are added to your list when you save the prescription, with the dose you wrote: also every 6 or 8 hours, weekly, as needed, and unusual directions word for word. The message after saving names them.
+- Merging a backup from another device now combines the two medicine lists. Before, the newer device's list replaced the other.
+- Medicines taken every 6, 8 or 12 hours, weekly or as needed now print the number per dose (1 tab every 6 hours).
+- This replaces the v1.4.0 rule that a frequency or duration you did not write stays blank.
+
 # Mercado Medical Clinic EMR v1.4.0
 
 **Update every device.** Older versions cannot import a backup made by v1.4.0 (they ask you to update first). Backups from older versions still open here.

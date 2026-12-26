@@ -139,16 +139,19 @@ function parseLines(txt) {
   return items;
 }
 const sdisp = (it, st) => { const x = st.s || '', m = /(\d+(?:\.\d+)?)\s*$/.exec(it.gen), n = /^(\d+(?:\.\d+)?)\s*(.*)$/.exec(x); return m && n && m[1] === n[1] ? n[2] : x; };
-const isMaint = it => it.days >= 30 && (!it.amt || /^INH:/.test(it.amt));
+const isMaint = it => it.cls !== 'Added' && it.days >= 30 && (!it.amt || /^INH:/.test(it.amt));
 const effDays = it => isMaint(it) ? (Number(S.settings.supply) || 90) : it.days;
 const usual = () => S.settings.rxUsual || {};
 
+const lastWins = t => { const m = new Map(); String(t).split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#')).forEach(l => { const f = l.split('|'), k = slug(f[0]) + '|' + norm(f[1]).replace(/\s+/g, ''); m.delete(k); m.set(k, l); }); return [...m.values()].join('\n'); };
+// added by an older version without a stated frequency or duration: the stored "once daily, 0 days" was a filler, not your dose
+const noDose = it => it.cls === 'Added' && it.days === 0;
 let idx = [], idxKey = null, byId = {};
 function formulary() {
   const add = S.settings.formAdd || '';
   if (idxKey === add) return idx;
   idxKey = add;
-  const items = parseLines(SEED + PADADD), extra = parseLines(add);
+  const items = parseLines(SEED + PADADD), extra = parseLines(lastWins(add));
   extra.forEach(x => { const k = items.findIndex(y => y.id === x.id); if (k >= 0) items[k] = x; else items.push(x); });
   byId = {}; items.forEach(it => { byId[it.id] = it; });
   idx = [];
@@ -427,6 +430,7 @@ function renderSheet(kind) {
       el.addEventListener('focus', () => { if (!st.rows[i].name) openSuggest(i, el); });
       el.addEventListener('input', () => openSuggest(i, el));
       el.addEventListener('keydown', e => ddKey(e, i));
+      el.addEventListener('blur', () => settleLine(i, el));
       el.addEventListener('blur', () => setTimeout(() => { const x = document.activeElement; if (x !== el && !/^r\d+n$/.test(x?.dataset?.id || '')) closeDD(); }, 160));
     } else if (!area) {
       el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); const k = order.indexOf(el); (order[k + 1] || el).focus(); } });
@@ -456,6 +460,8 @@ const MEAL_TXT = { B: 'once daily (breakfast)', L: 'once daily (lunch)', D: 'onc
 const cellsFor = m => /^[BLD]+$/.test(m) ? m.split('') : [];
 const dpd = m => /^[BLD]+$/.test(m) ? m.length : m === 'Q6' ? 4 : m === 'Q8' ? 3 : m === 'Q12' ? 2 : m === 'WK' ? 1 / 7 : 0;
 const fmtQty = q => { if (q == null || q === '') return ''; const w = Math.floor(q), f = q - w; const fr = Math.abs(f - .5) < 1e-6 ? '½' : Math.abs(f - .25) < 1e-6 ? '¼' : ''; return fr ? (w ? w : '') + fr : String(q); };
+const fixedOff = (it, m) => it.cls === 'Added' && (m.own || m.days !== it.days);   // a remembered amount holds only for the remembered directions
+const UNITF = /^(?:tab|cap|sachet|nebule|puff|mL)$/;
 function genRow(i) {
   const r = st.rows[i], m = r.m; if (!m) return;
   const it = byId[m.id]; if (!it) return;
@@ -465,21 +471,27 @@ function genRow(i) {
   ['B', 'L', 'D'].forEach(k => setValue('r' + i + k, cells.includes(k) ? q : ''));
   const d = dpd(m.meals); let amt = '';
   if (/^INH:/.test(it.amt)) { const n = Math.max(1, Math.ceil((m.qty || 1) * d * m.days / (+it.amt.slice(4) || 120) - 1e-9)); amt = n + (n > 1 ? ' inhalers' : ' inhaler'); }
-  else if (it.amt) amt = it.amt;
+  else if (it.amt && !fixedOff(it, m)) amt = it.amt;
   else if (d && m.qty && m.days) amt = '#' + (m.meals === 'WK' ? Math.ceil(m.days / 7) * m.qty : Math.ceil(m.qty * d * m.days - 1e-9));
   setValue('r' + i + 'a', amt);
-  const how = it.freq || (cells.length ? '' : MEAL_TXT[m.meals] || '');
+  const how = (m.own || !it.freq ? '' : it.freq + (it.cls === 'Added' && m.days > 1 ? ` x ${m.days} days` : '')) || (cells.length ? '' : [q && UNITF.test(it.form) && MEAL_TXT[m.meals] ? q + ' ' + it.form + (m.qty > 1 && it.form !== 'mL' ? 's' : '') : '', MEAL_TXT[m.meals] || ''].filter(Boolean).join(' '));
   setValue('r' + i + 's', [[it.gname, s.s].filter(Boolean).join(' '), how, m.timing].filter(Boolean).join(' · '));
   st.rows[i].name = st.v['r' + i + 'n'];
   if (st.sel === i) syncTools();
 }
+/* The saved dose of a listed medicine (your usual, else the list), with whatever was said or typed taking its place. */
+function rxFor(e, mods = {}) {
+  const it = e.it, u = usual()[it.id] || {}, base = e.st.meals || u.meals || (noDose(it) ? '' : it.meals), meals = mods.meals || base;
+  const qty = mods.qty != null ? mods.qty : it.qty == null ? null : (u.qty != null ? u.qty : it.qty), d = dpd(meals);
+  let days = mods.days != null ? mods.days : mods.amt && d && qty ? Math.ceil(mods.amt / (d * qty) - 1e-9) : (u.days && !isMaint(it) ? u.days : effDays(it));
+  const own = !!mods.meals && mods.meals !== it.meals;   // a stated frequency replaces timing or directions written for the saved one
+  const timing = mods.timing || (own && /bedtime|morning|breakfast|lunch|dinner/.test(it.timing) ? '' : it.timing);
+  return { id: it.id, si: e.si, meals, qty, days, timing, ...(mods.meals && it.freq ? { own: true } : {}) };
+}
 function fillRow(i, e, mods = {}) {
-  const it = e.it, u = usual()[it.id] || {}, s = e.st;
-  const meals = mods.meals || s.meals || u.meals || it.meals;
-  const days = mods.days != null ? mods.days : (u.days && !isMaint(it) ? u.days : effDays(it));
-  const qty = it.qty == null ? null : (u.qty != null ? u.qty : it.qty);
-  st.rows[i].m = { id: it.id, si: e.si, meals, qty, days, timing: it.timing };
-  genRow(i); selectRow(i);
+  const raw = st.rows[i].raw; st.rows[i] = { m: rxFor(e, mods), raw, saved: !(mods.meals && (mods.days != null || mods.amt)) };
+  genRow(i); if (mods.amt) setValue('r' + i + 'a', '#' + mods.amt);
+  selectRow(i);
   const el = (holders['r' + i + 'n'] || [])[0]?.el; if (el) el.value = st.v['r' + i + 'n'];
 }
 function onRowEdit(id, el) {
@@ -513,6 +525,7 @@ function syncTools() {
 function toolChange() {
   const m = st.rows[st.sel]?.m; if (!m) return;
   const g = id => document.getElementById(id), q = g('pw-qty').value.trim();
+  if (g('pw-meals').value !== m.meals && byId[m.id]?.freq) m.own = true;
   m.meals = g('pw-meals').value; m.qty = q === '' ? null : (parseFloat(q.replace('½', '.5')) || m.qty); m.days = Math.max(0, parseInt(g('pw-days').value, 10) || 0); m.timing = g('pw-timing').value.trim();
   genRow(st.sel);
 }
@@ -521,8 +534,8 @@ function toolChange() {
 let dd = null, ddRow = -1, ddHit = [], ddSel = 0;
 function closeDD() { if (dd) dd.hidden = true; ddRow = -1; }
 function openSuggest(i, el) {
-  const text = el.value, { toks, mods } = parseQuery(text);
-  ddHit = search(toks, 8); ddRow = i; ddSel = 0; ddMods = mods;
+  const r = resolve(el.value), q = parseQuery(el.value), plain = r.e ? [r.e] : r.c;
+  ddHit = plain && plain.length ? plain.slice(0, 8).map(e => ({ e })) : search(q.toks, 8); ddRow = i; ddSel = 0; ddMods = plain && plain.length ? r.mods : q.mods;
   if (!dd) { dd = document.createElement('div'); dd.id = 'pdd'; dd.className = 'pdd'; dd.setAttribute('role', 'listbox'); document.body.appendChild(dd); }
   if (!ddHit.length) { closeDD(); return; }
   ddEl = el; placeDD(); paintDD(); dd.hidden = false;
@@ -535,7 +548,7 @@ function placeDD() {
 let ddMods = {};
 function paintDD() {
   dd.innerHTML = ddHit.map((h, k) => { const it = h.e.it, u = usual()[it.id];
-    return `<div class="opt" role="option" aria-selected="${k === ddSel}" data-k="${k}"><b>${escx(it.gen)}</b> <span class="mut">${escx(sdisp(it, h.e.st))} ${escx(it.form)}</span>${u && u.n ? ' <span class="badge">used</span>' : ''}${it.flag ? ' <span class="badge red">check</span>' : ''}<div class="mut sm">${escx(it.gname)}${it.cls ? ' · ' + escx(it.cls) : ''}</div></div>`; }).join('');
+    return `<div class="opt" role="option" aria-selected="${k === ddSel}" data-k="${k}"><b>${escx(it.gen)}</b> <span class="mut">${escx(sdisp(it, h.e.st))} ${escx(it.form)}</span>${u && u.n ? ' <span class="badge">used</span>' : ''}${it.flag ? ' <span class="badge red">check</span>' : ''}<div class="mut sm">${escx(it.gname)}${it.gname ? ' · ' : ''}${escx(doseTxt(h.e, ddMods))}</div></div>`; }).join('');
   dd.querySelectorAll('.opt').forEach(o => o.addEventListener('pointerdown', e => { e.preventDefault(); chooseHit(+o.dataset.k); }));
 }
 function chooseHit(k) { const h = ddHit[k]; if (!h) return; const i = ddRow; closeDD(); fillRow(i, h.e, ddMods); (holders['r' + i + 'B'] || [])[0]?.el.focus(); }
@@ -556,37 +569,169 @@ function tiles() {
   const top = formulary().filter(e => e.si === 0).map(e => ({ e, sc: e.it.pop * 2 + (usual()[e.it.id]?.n || 0) * 3 })).sort((a, b) => b.sc - a.sc).slice(0, 8);
   return top.map(({ e }) => `<button class="tile" type="button" data-act="pw-tile" data-id="${e.it.id}"><b>${escx(e.it.gen)}</b><span>${escx(e.it.gname || e.it.cls)}</span></button>`).join('');
 }
-/* v1.4.0: writes a medicine line from the visit, discharge list or earlier prescription. Never changes what was written:
-   - a brand in your list fills its line only when the strength is the same; otherwise the line stays exactly as typed;
-   - a frequency, quantity or number of days that is not stated stays blank. Returns 'list' or 'typed'. */
-function fillLine(raw) {
-  const i = freeRow(); if (i < 0) return 'full';
-  const p = CLIN.medParse(raw), first = x => (norm(x).match(/[a-z0-9-]+/) || [''])[0], a = first(p.name);
-  const nums = s => (String(s).match(/\d+(?:\.\d+)?/g) || []).map(Number), hit = a.length >= 3 && p.dose ? formulary().find(e => first(e.it.gen) === a && nums(e.it.gen + ' ' + e.st.s).includes(p.doseN)) : null;
-  if (hit) {
-    st.rows[i].m = { id: hit.it.id, si: hit.si, meals: p.meals, qty: p.qty != null ? p.qty : hit.it.qty === 1 ? 1 : null, days: p.days != null ? p.days : isMaint(hit.it) ? effDays(hit.it) : 0, timing: hit.it.timing };
-    genRow(i); return p.meals && p.days != null ? 'list' : 'check';
+/* ---- v1.4.1: reading a typed or dictated medicine ----
+   A drug name alone takes your saved dose, frequency and amount; anything stated replaces the saved value.
+   - more than one preparation, a generic name only, or a name that only sounds alike: you choose, nothing is picked for you;
+   - a stated strength is never changed: if it is not in your list the line stays as typed;
+   - directions this cannot read (every other day, tapering, different doses per meal) also keep the line as typed. */
+const NUMW = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fourteen: 14, fifteen: 15, sixteen: 16, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+const NW = Object.keys(NUMW).sort((a, b) => b.length - a.length).join('|');
+function numWords(t) {
+  const small = '(?:' + NW + ')(?:[\\s-]+(?:one|two|three|four|five|six|seven|eight|nine)\\b)?', val = x => x.split(/[\s-]+/).reduce((a, w) => a + (NUMW[w] || 0), 0);
+  return t.replace(new RegExp('\\b(?:(' + NW + '|a|\\d)\\s+hundred(?:\\s+(?:and\\s+)?(' + small + '))?|(' + small + '))\\b', 'g'), (m, h, r, s) => h ? String((h === 'a' ? 1 : NUMW[h] || +h) * 100 + (r ? val(r) : 0)) : /^\w+[\s-]+\w+$/.test(s) && NUMW[s.split(/[\s-]+/)[0]] < 20 ? s.split(/[\s-]+/).map(w => NUMW[w]).join(' ') : String(val(s)));
+}
+const FILL = new Set('take give start add prescribe rx tx po sig please then next also and for a an the of at to in per by mouth orally tablet tablets tab tabs capsule capsules cap caps sachet sachets nebule nebules puff puffs unit units dose doses mdi'.split(' '));
+const WEAK = new Set('sodium potassium calcium magnesium vitamin vitamins multivitamins minerals iron zinc acid acids fish oil extra strains blend probiotic probiotics powder adult nutritional diabetes for device inhaler dry essential amino alpha with'.split(' '));
+const MASS = { mcg: 1, ug: 1, mg: 1000, g: 1e6 };
+/* strengths as comparable numbers; "/2 mL" or "/mL" after a dose is the volume, not a strength */
+function strengths(t) {
+  const x = norm(t).replace(/(\d),(?=\d{3}\b)/g, '$1').replace(/\/\s*\d*(?:\.\d+)?\s*ml\b/g, ''), out = [...x.matchAll(/(\d+(?:\.\d+)?)\s*(mcg|ug|mg|g|iu|ml|meq|%)?(?![a-z0-9])/g)].map(m => ({ v: +m[1], u: m[2] || '' }));
+  for (let i = out.length - 2; i >= 0; i--) if (!out[i].u) out[i].u = out[i + 1].u;
+  return out;
+}
+function sameStrength(a, b) {
+  if (a.length !== b.length) return false;
+  const u = a.every(x => x.u) && b.every(x => x.u), k = l => l.map(x => u ? (MASS[x.u] ? x.v * MASS[x.u] : x.v + x.u) : x.v).map(String).sort().join();
+  return k(a) === k(b);
+}
+function readRx(raw) {
+  const mods = {}, freq = []; let bad = false, m;
+  let s = ' ' + norm(raw).replace(/µ/g, 'u').replace(/½/g, ' 1/2 ').replace(/¼/g, ' 1/4 ').replace(/(\d),(?=\d{3}\b)/g, '$1') + ' ';
+  s = s.replace(/\b(o|b|t|q|h|p)\.\s?(i\.\s?d|d|s|r\.\s?n|o)\b\.?/g, x => x.replace(/[^a-z]/g, ''));
+  s = numWords(s).replace(/(\d)\s+point\s+(\d)/g, '$1.$2').replace(/\bmilligrams?\b/g, 'mg').replace(/\bmicrograms?\b/g, 'mcg').replace(/\bgrams?\b/g, 'g').replace(/\bmillilit(?:er|re)s?\b/g, 'ml')
+    .replace(/\b1\s+and\s+(?:a\s+|1\s+)?(?:half|1\/2)\b/g, '1.5').replace(/\bhalf\s+(?:a\s+|of\s+a\s+)?(?=tab|cap|sachet)/g, '1/2 ').replace(/[.,;:](?=\s|$)/g, ' ').replace(/[()]/g, ' ');
+  const eat = (re, f) => { let hit = false; s = s.replace(re, (...x) => { hit = true; if (f) f(x); return ' '; }); return hit; };
+  if (eat(/#\s*(\d+)\b/, x => { mods.amt = +x[1]; })) { /* stated number of tablets */ }
+  // doses written per meal: "1 breakfast, 1 dinner"
+  const per = [...s.matchAll(/(\d+(?:\.\d+)?(?:\/\d)?)\s+(?:tabs?\s+|caps?\s+|tablets?\s+|capsules?\s+)?(?:at\s+|in\s+the\s+)?(breakfast|lunch|dinner)\b/g)];
+  const qn = x => x === '1/2' ? .5 : x === '1/4' ? .25 : parseFloat(x);
+  if (per.length && per.every(x => qn(x[1]) <= 6)) { const q = per.map(x => qn(x[1])); if (q.some(x => x !== q[0])) bad = true; mods.qty = q[0]; freq.push(['B', 'L', 'D'].filter(k => per.some(x => x[2][0].toUpperCase() === k)).join('')); per.forEach(x => { s = s.replace(x[0], ' '); }); }
+  eat(/\b(before|after|with)\s+(?:a\s+|the\s+)?(meals?|food|eating|breakfast|lunch|dinner|supper)\b/, x => { mods.timing = x[1] + ' ' + (/^(meal|eating)/.test(x[2]) ? 'meals' : x[2]); mods._at = { b: 'B', l: 'L', d: 'D', s: 'D' }[/^(break|lunch|dinner|supper)/.test(x[2]) ? x[2][0] : '']; });
+  eat(/\b(?:on\s+an?\s+)?empty\s+stomach\b/, () => { mods.timing = 'on an empty stomach'; });
+  eat(/\b(\d+(?:\.\d+)?(?:\/\d)?)\s*(?:tabs?|tablets?|caps?|capsules?|puffs?|sachets?|nebules?)\b/, x => { mods.qty = qn(x[1]); });
+  const F = (re, v, t) => eat(re, () => { freq.push(v); if (t && !mods.timing) mods.timing = t; });
+  F(/\b(?:every\s+|q\s*)6\s*(?:h(?:ours?|rs?)?)?\b|\bqid\b|\b4\s*(?:x|times)\s+(?:(?:a|per)\s+day|daily)\b/, 'Q6'); F(/\b(?:every\s+|q\s*)8\s*(?:h(?:ours?|rs?)?)?\b/, 'Q8'); F(/\b(?:every\s+|q\s*)12\s*(?:h(?:ours?|rs?)?)?\b/, 'Q12');
+  F(/\b(?:once\s+(?:a\s+|per\s+)?week(?:ly)?|weekly|every\s+week)\b/, 'WK');
+  F(/\b(?:tid|tds|thrice(?:\s+(?:(?:a|per)\s+day|daily))?|3\s*(?:x|times)\s+(?:(?:a|per)\s+day|daily))\b/, 'BLD');
+  F(/\b(?:bid|bd|twice(?:\s+(?:(?:a|per)\s+day|daily))?|2\s*(?:x|times)\s+(?:(?:a|per)\s+day|daily))\b/, 'BD');
+  F(/\b(?:hs|qhs)\b/, 'D', 'at bedtime'); F(/\b(?:at\s+)?(?:bed\s?time|night)\b|\bnightly\b|\bbefore\s+sleep(?:ing)?\b/, 'D', 'at bedtime');
+  F(/\b(?:in\s+the\s+|every\s+)morning\b|\bam\b/, 'B'); F(/\b(?:prn|(?:as|when)\s+needed)\b/, '-');
+  F(/\b(?:od|qd|once(?:\s+(?:(?:a|per)\s+day|daily))?|daily|every\s+day|1\s*x\s+a\s+day)\b/, 'od');
+  F(/\b(?:at\s+|every\s+)?lunch\b/, 'L'); F(/\b(?:at\s+|every\s+)?breakfast\b/, 'B'); F(/\b(?:at\s+|every\s+)?(?:dinner|supper)\b/, 'D');
+  eat(/(?:\bx\s*|×\s*|\bfor\s+)?\b(\d+)\s*(d(?:ays?)?|w(?:eeks?|ks?)?|mos?|months?)\b/, x => { mods.days = +x[1] * (/^w/.test(x[2]) ? 7 : /^m/.test(x[2]) ? 30 : 1); });
+  eat(/\bfor\s+a\s+(week|month)\b/, x => { mods.days = x[1] === 'week' ? 7 : 30; });
+  let fs = [...new Set(freq)]; if (fs.length > 1) fs = fs.filter(x => x !== 'od');   // "OD HS" is once daily at bedtime
+  if (fs.length > 1 && fs.every(x => /^[BLD]$/.test(x))) fs = [['B', 'L', 'D'].filter(k => fs.includes(k)).join('')];
+  if (fs.length > 1) bad = true; else if (fs.length) mods.meals = fs[0] === 'od' ? mods._at || 'B' : fs[0]; else if (mods._at) mods.meals = mods._at;
+  delete mods._at;
+  // what is left: strengths and the drug name
+  const nm_ = s.replace(/(\d+(?:\.\d+)?)\s*(mcg|ug|mg|g|iu|ml|meq|%)(?![a-z0-9])/g, '$1$2 '), bare = nm_.trim().split(/\s+/);
+  let last = bare.filter(x => /^\d+(?:\.\d+)?$/.test(x)); if (bare.filter(x => /^\d/.test(x)).length > 1 && last.length && +last[last.length - 1] <= 3 && mods.qty == null) { const k = bare.lastIndexOf(last[last.length - 1]); mods.qty = +bare[k]; bare.splice(k, 1); }
+  const rest = bare.join(' '), num = strengths(rest.replace(/[a-z]+\d+[a-z]*/g, ' ').replace(/([a-z])-(\d)/g, '$1 $2'));
+  const words = rest.replace(/(\d),(?=\d{3})/g, '$1').split(/[^a-z0-9.]+/).filter(w => w && !/^\d+(?:\.\d+)?(?:mcg|ug|mg|g|iu|ml|meq)?$/.test(w) && !/^(?:ml|mg|mcg|ug|g|iu)$/.test(w) && !FILL.has(w));
+  return { mods, words, num, bad };
+}
+const lev = (a, b) => { let p = Array.from({ length: b.length + 1 }, (_, j) => j); for (let i = 1; i <= a.length; i++) { const c = [i]; for (let j = 1; j <= b.length; j++) c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); p = c; } return p[b.length]; };
+const phon = x => x.replace(/[^a-z0-9]/g, '').replace(/ph/g, 'f').replace(/c?z/g, 's').replace(/[ckq]+/g, 'k').replace(/[vb]/g, 'b').replace(/y/g, 'i').replace(/(.)\1+/g, '$1');
+let nmKey = null;
+function named() {   // brand and generic words of each entry, made once per list
+  const F_ = formulary(); if (nmKey === F_) return F_; nmKey = F_;
+  F_.forEach(e => { e.bw = norm(e.it.gen).split(/[^a-z0-9.]+/).filter(w => w && !/^\d+(?:\.\d+)?(?:mcg|ug|mg|g)?$/.test(w) && !/^(?:mg|mcg|ug|g)$/.test(w)); e.bj = e.bw.join(''); e.gn = norm(e.it.gname).split(/[^a-z0-9]+/).filter(Boolean); e.sn = strengths(e.st.s || e.it.gen.replace(/[A-Za-z]+\d+[A-Za-z]*/g, ' ')); });
+  return F_;
+}
+/* { e } one preparation · { c } choose among these · { typed } leave as written. mods = what was stated. */
+function resolve(raw) {
+  const { mods, words, num, bad } = readRx(raw), F_ = named(), j = words.join('');
+  if (!words.length || bad) return { typed: true, mods, known: false };
+  let brand = F_.filter(e => e.bj === j || (e.bw[0] === words[0] && words.every(w => e.bw.includes(w) || e.gn.includes(w))) || (e.gn.includes(words[0]) && words.includes(e.bw[0]) && words.every(w => e.bw.includes(w) || e.gn.includes(w))));
+  let c = brand, generic = false, fuzzy = false;
+  if (!c.length && words.some(w => w.length >= 5 && !WEAK.has(w))) { c = F_.filter(e => words.every(w => e.gn.includes(w))).sort((a, b) => a.gn.length - b.gn.length); generic = c.length > 0; }
+  if (!c.length && j.length >= 4 && !words.some(w => CLIN.GEN.includes(w))) {   // sounds like one in your list: offered, never written by itself
+    const p = phon(j), sc = e => Math.min(...[e.bj, e.bw[0]].map(b => { const q = phon(b); return q.length < 4 ? 9 : lev(p, q); })), lim = p.length >= 7 ? 2 : 1;
+    c = F_.map(e => ({ e, d: sc(e) })).filter(x => x.d <= lim).sort((a, b) => a.d - b.d).map(x => x.e); fuzzy = c.length > 0;
   }
-  const g = CLIN.genericOf(p.name);   // a brand in your list at another strength: the generic name is still known
-  st.rows[i] = { m: null, name: p.head };
+  if (!c.length) return { typed: true, mods };
+  if (num.length) { c = c.filter(e => sameStrength(num, e.sn)); if (!c.length) return { typed: true, mods, strength: true }; }
+  return c.length === 1 && !generic && !fuzzy ? { e: c[0], mods } : { c: c.slice(0, 10), mods, generic, fuzzy };
+}
+/* Several medicines said in one go: split at commas, "then", and wherever another drug name begins. Directions stay with their drug. */
+function splitPlan(text) {
+  const F_ = named(), bh = new Set(F_.flatMap(e => [e.bw[0], e.bj]).filter(w => w && w.length >= 4)), gh = new Set(F_.map(e => e.gn[0]).filter(w => w && w.length >= 5 && !WEAK.has(w)));
+  const key = w => norm(w).replace(/[^a-z0-9]/g, ''), first = w => norm(w).split(/[^a-z0-9]+/).filter(Boolean)[0] || '';
+  const kind = w => bh.has(key(w)) || bh.has(first(w)) ? 'b' : gh.has(first(w)) ? 'g' : CLIN.GEN.includes(first(w)) ? 'x' : '';
+  const kin = (a, b) => { const A = first(a), B = first(b); return A === B || F_.some(e => (e.bw.includes(A) || e.gn.includes(A)) && (e.bw.includes(B) || e.gn.includes(B))); }, out = [];
+  String(text).split('\n').forEach(line => {
+    const own = out.length;
+    line.replace(/\b([obthqp])\.\s?(i\.\s?d|d|s|r\.\s?n|o)\b\.?/gi, x => x.replace(/[^a-z]/gi, '')).split(/[;]|,(?!\d{3}\b)|\.(?=\s|$)|\b(?:then|next|also)\b/i).map(x => x.trim()).filter(Boolean).forEach(ch => {
+      const parts = []; let cur = [], head = '';
+      ch.split(/\s+/).forEach(w => {
+        const k = kind(w), pv = cur[cur.length - 1] || '';
+        if (k && head && (!kin(head, w) || (k !== 'b' && kind(head) !== 'b' && /\d/.test(cur.join(' ')))) && !/^(?:\+|\/|with|plus)$/i.test(pv) && !/[+/]$/.test(pv) && (k === 'b' || (!/^and$/i.test(pv) && (k === 'g' || /\d/.test(cur.join(' ')))))) { if (/^and$/i.test(pv)) cur.pop(); parts.push(cur.join(' ')); cur = []; head = ''; }
+        if (k && !head) head = w; cur.push(w);
+      });
+      if (cur.length) parts.push(cur.join(' '));
+      const w0 = parts[0].split(/\s+/).filter(w => !FILL.has(norm(w))), starts = w0.length && (kind(w0[0]) || /^[a-z][a-z-]{2,}.*\d\s*(?:mg|mcg|ug|g|iu|ml|milligrams?|micrograms?)\b/i.test(w0.join(' ')) || resolve(parts[0]).c);
+      if (out.length > own && !starts) out[out.length - 1] += ', ' + parts.shift();   // "1 tab, twice a day" belongs to the drug before it
+      out.push(...parts);
+    });
+  });
+  return out.map(x => x.trim()).filter(Boolean);
+}
+const doseTxt = (e, mods) => { const m = rxFor(e, mods), d = dpd(m.meals), q = fmtQty(m.qty); return [e.it.cls === 'Added' && e.it.freq && !m.own ? '' : q && q + ' ' + e.it.form, (m.own ? '' : e.it.freq) || MEAL_TXT[m.meals] || 'no saved frequency', m.timing, mods && mods.amt ? '#' + mods.amt : e.it.amt && !/^INH/.test(e.it.amt) && !fixedOff(e.it, m) ? e.it.amt : d && m.days ? m.days + ' days' : ''].filter(Boolean).join(' · '); };
+
+function writeTyped(i, raw) {
+  const p = CLIN.medParse(raw), g = CLIN.genericOf(p.name);   // a brand in your list at another strength: the generic name is still known
+  st.rows[i] = { m: null, name: p.head, raw: norm(raw) };
   setValue('r' + i + 'n', p.head); setValue('r' + i + 's', [g && !norm(p.head).includes(norm(g).split(' ')[0]) ? g : '', p.rest].filter(Boolean).join(' · '));
   if (p.qty != null) cellsFor(p.meals).forEach(k => setValue('r' + i + k, fmtQty(p.qty)));
+  const n_ = /#\s*(\d+)\b/.exec(p.rest); if (n_) { setValue('r' + i + 'a', '#' + n_[1]); setValue('r' + i + 's', st.v['r' + i + 's'].replace(n_[0], '').replace(/\s+/g, ' ').trim()); return; }
   const d = dpd(p.meals); if (d && p.qty && p.days) setValue('r' + i + 'a', '#' + Math.ceil(p.qty * d * p.days - 1e-9));
-  return 'typed';
 }
 function fillLines(ls) {
-  const c = { list: 0, check: 0, typed: 0, full: 0 }; ls.forEach(l => { c[fillLine(l)]++; }); renderSheet('rx'); pageBar(); syncTools(); alerts();
-  const n = ls.length - c.full; toast(`${n} medicine${n === 1 ? '' : 's'} written on the pad.` + (c.typed ? ` ${c.typed} kept as typed.` : '') + (c.check ? ` ${c.check} without a stated frequency or duration.` : '') + (c.full ? ` ${c.full} did not fit (40 is the limit).` : '') + ' Check every line before signing.', 8000);
-}
-function quickFill(text) {
-  const parts = String(text).split(/\n|,(?=\s*[a-zA-Z])/).map(x => x.trim()).filter(Boolean); let miss = 0, n = 0;
-  parts.forEach(p => {
-    const { toks, mods } = parseQuery(p), hit = toks.length ? search(toks, 1)[0] : null;
-    if (!hit) { miss++; return; }
-    const i = freeRow(); if (i < 0) { miss++; return; }
-    fillRow(i, hit.e, mods); n++;
+  let n = 0, full = 0, typed = 0; const q = [];
+  ls.forEach(raw => {
+    const i = freeRow(); if (i < 0) { full++; return; } const r = resolve(raw); n++;
+    if (r.e) { st.rows[i] = { m: null, raw: norm(raw) }; fillRow(i, r.e, r.mods); st.rows[i].raw = norm(raw); return; }
+    writeTyped(i, raw); if (r.c) q.push({ i, raw, ...r }); else typed++;
   });
-  alerts(); toast(`${n} line${n === 1 ? '' : 's'} filled${miss ? `, ${miss} not matched or no free line` : ''}. Check each line before signing.`, 5000);
+  renderSheet('rx'); pageBar(); syncTools(); alerts();
+  toast(`${n} medicine${n === 1 ? '' : 's'} written on the pad.` + (typed ? ` ${typed} kept as typed.` : '') + (full ? ` ${full} did not fit (40 is the limit).` : '') + ' Check every line before signing.', 8000);
+  askPrep(q);
+}
+const quickFill = text => fillLines(splitPlan(text));
+
+/* ---- choose the preparation ---- */
+let asks = [];
+function askPrep(q) {
+  asks = q; if (!q.length) return;
+  dialog(`<h2 style="margin-top:0">Which preparation?</h2><p class="sm mut">Your saved dose is shown beside each. Close this to keep the line as you wrote it.</p><div id="pw-asks"></div><div class="row" style="margin-top:10px"><button class="btn" type="button" data-act="close-dlg">Close</button></div>`);
+  paintAsks();
+}
+function paintAsks() {
+  const b = document.getElementById('pw-asks'); if (!b) return;
+  b.innerHTML = asks.map((a, q) => a.done ? '' : `<div class="card" style="margin:0 0 10px"><b>Line ${a.i + 1}: “${escx(a.raw)}”</b>${a.fuzzy ? ' <span class="mut sm">not in your list. Did you mean:</span>' : ''}
+    <div style="display:grid;gap:8px;margin-top:8px">${a.c.map((e, k) => `<button class="tile" type="button" data-act="pw-pick" data-q="${q}" data-k="${k}"><b>${escx((e.it.gen + ' ' + sdisp(e.it, e.st)).trim())}</b><span style="white-space:normal">${escx([e.it.gname, doseTxt(e, a.mods)].filter(Boolean).join(' · '))}</span></button>`).join('')}
+    <button class="btn sm" type="button" data-act="pw-pick" data-q="${q}" data-k="x">Keep as typed</button></div></div>`).join('');
+}
+function pickPrep(q, k) {
+  const a = asks[q]; if (!a || a.done) return; a.done = true;
+  if (k !== 'x') { ['s', 'B', 'L', 'D', 'a'].forEach(c => setValue('r' + a.i + c, '')); st.rows[a.i].raw = norm(a.raw); fillRow(a.i, a.c[+k], a.mods); }
+  if (asks.every(x => x.done)) closeDialog(); else paintAsks();
+  alerts();
+}
+/* Leaving a pad line that was typed or dictated without tapping a suggestion. */
+function settleLine(i, el) {
+  const raw = el.value.trim(), r0 = st.rows[i]; if (!el.isConnected || !raw || r0.m || r0.asked === raw || r0.raw === norm(raw) || document.getElementById('dlg').open) return;
+  r0.asked = raw; const r = resolve(raw), v = k => (st.v['r' + i + k] || '').trim(), has = ['B', 'L', 'D', 'a'].some(k => v(k));
+  if (has) {   // same drug retyped, e.g. another strength: keep the dose already on the line
+    const on = ['B', 'L', 'D'].filter(k => v(k)), q = on.map(k => ({ '½': .5, '1/2': .5, '¼': .25, '1/4': .25 }[v(k)] ?? parseFloat(v(k)))), am = /^#(\d+)$/.exec(v('a'));
+    if (q.some(x => !(x > 0) || x !== q[0]) || !on.length) { alerts(); return; }
+    r.mods = { meals: on.join(''), qty: q[0], ...(am ? { amt: +am[1] } : {}), ...r.mods };
+  }
+  if (r.e) { closeDD(); fillRow(i, r.e, r.mods); }
+  else if (r.c) { closeDD(); askPrep([{ i, raw, ...r }]); }
+  else if (r.strength) setValue('r' + i + 's', CLIN.genericOf(CLIN.medParse(raw).name) || '');   // do not leave the old strength beside the generic name
+  alerts();
 }
 function alerts() {
   const box = document.getElementById('pw-alerts'); if (!box) return;
@@ -597,8 +742,11 @@ function alerts() {
     const m = st.rows[i].m, line = (st.v['r' + i + 'n'] || '') + ' ' + (m ? byId[m.id]?.gname || '' : '') + ' ' + (st.v['r' + i + 's'] || '');
     allergyHits(line, al).forEach(t => out.push(`Line ${i + 1}: allergy on file (${escx(al)}): ${escx(t)}. Name and common classes only.`));
   }
+  const sv = lines_.filter(l => st.rows[l.i].saved && st.rows[l.i].m).map(l => l.i + 1), bl = lines_.filter(l => !['B', 'L', 'D', 'a'].some(k => (st.v['r' + l.i + k] || '').trim())).map(l => l.i + 1);
   box.innerHTML = out.map(t => `<div class="banner bad"><div>${t}</div></div>`).join('') + CLIN.alertHTML(lines_, p);
-  const hint = document.getElementById('pw-ahint'); if (hint) hint.innerHTML = lines_.length ? CLIN.alertHint(p) : '';   // below the sheet, so typing does not push the pad down
+  const notes = (sv.length ? `<div class="banner ok"><div>Your saved dose filled in what you did not say on line${sv.length > 1 ? 's' : ''} ${sv.join(', ')}. Check for this patient.</div></div>` : '')
+    + (bl.length ? `<div class="banner warn"><div>No dose or amount yet on line${bl.length > 1 ? 's' : ''} ${bl.join(', ')}.</div></div>` : '');
+  const hint = document.getElementById('pw-ahint'); if (hint) hint.innerHTML = lines_.length ? notes + CLIN.alertHint(p) : '';   // below the sheet, so typing does not push the pad down
   pageBar();
 }
 
@@ -676,7 +824,7 @@ function savePdf(skipGen) {
   let np = 0;
   try { const pages = kinds.flatMap(k => k === 'rx' ? Array.from({ length: pagesUsed() }, (_, i) => pageContent('rx', i)) : [pageContent(k)]); np = pages.length; bytes = buildPdf(pages); } catch (e) { releaseControl(claim); toast('Could not build the PDF: ' + e.message, 7000); return; }
   const file = new File([bytes], pdfName(), { type: 'application/pdf' });
-  const done = () => persist(kinds).then(() => toast(`PDF ready (${np} page${np > 1 ? 's' : ''}).` + (st.pid ? ' Saved to the patient’s file.' : ''), 5000)).catch(e => toast('PDF made, but saving to the record failed: ' + e.message, 7000));
+  const done = () => persist(kinds).then(() => toast(`PDF ready (${np} page${np > 1 ? 's' : ''}).` + (st.pid ? ' Saved to the patient’s file.' : '') + (newInList.length ? ` New in your medicine list: ${newInList.join(', ')}.` : ''), newInList.length ? 8000 : 5000)).catch(e => toast('PDF made, but saving to the record failed: ' + e.message, 7000));
   if (navigator.maxTouchPoints > 0 && navigator.canShare && navigator.canShare({ files: [file] })) {
     navigator.share({ files: [file], title: 'Clinic print' }).then(done, e => {
       if (e && e.name === 'AbortError') { releaseControl(claim); return; }
@@ -685,6 +833,7 @@ function savePdf(skipGen) {
   } else { downloadFile(file); done(); }
 }
 async function persist(kinds) {
+  newInList = [];
   const iso = parseDisp(st.v.date) || today(), pid = st.pid;
   if (kinds.includes('rx')) {
     const rows = st.rows.map((r, i) => ({ n: st.v['r' + i + 'n'] || '', s: st.v['r' + i + 's'] || '', B: st.v['r' + i + 'B'] || '', L: st.v['r' + i + 'L'] || '', D: st.v['r' + i + 'D'] || '', a: st.v['r' + i + 'a'] || '', m: r.m })).filter(r => r.n.trim());
@@ -693,7 +842,7 @@ async function persist(kinds) {
       st.rxId = rec.id;
     }
     if (pid) await CLIN.fromRx(pid, iso, rows.map(r => ({ name: r.n, generic: r.m ? byId[r.m.id]?.gname || '' : '', sig: !r.m && CLIN.medParse('x 1 mg ' + r.s).meals ? r.s : [[r.B && r.B + ' breakfast', r.L && r.L + ' lunch', r.D && r.D + ' dinner'].filter(Boolean).join(', '), ...r.s.split(' · ').slice(1)].filter(Boolean).join(' · ') || r.s, days: r.m ? r.m.days : CLIN.medParse(r.n + ' ' + r.s).days })));
-    await learn(rows);
+    await learn(rows); await learnTyped();
   }
   if (kinds.includes('req') && pid) await persistReq();
   for (const kind of ['cert', 'ref']) {
@@ -721,6 +870,41 @@ async function learn(rows) {
   if (ch) await saveSettings({ rxUsual: u });
 }
 
+/* A medicine that is not in your list yet: kept with the dose you wrote (any pattern). Directions that do not fit a pattern
+   (every other day, 2 then 1, mL) are kept word for word, with the amount you wrote. */
+const DIRW = /\d|½|¼|\b(?:every|other|alternate|day|daily|once|twice|thrice|tabs?|caps?|take|needed|prn|od|bid|tid|qid|hs|qhs|weekly|week|month|before|after|with|bedtime|morning|night|ml|as|then|for)\b/i;
+const lineParts = i => { const seg = (st.v['r' + i + 's'] || '').split(' · ').map(x => x.trim()).filter(Boolean), g = seg.length && !DIRW.test(seg[0]) ? seg.shift() : ''; return { g, dir: seg.join(' · ') }; };
+function rowEntry(i, g) {
+  const v = k => (st.v['r' + i + k] || '').trim(), n = v('n'), m = st.rows[i].m, p = CLIN.medParse(n), { dir } = lineParts(i), num = x => ({ '½': .5, '1/2': .5, '¼': .25, '1/4': .25 }[x] ?? (/^\d+(\.\d+)?$/.test(x) ? +x : NaN));
+  if (!n || !readRx(n).words.length) return '';
+  const on = ['B', 'L', 'D'].filter(k => v(k)), qs = on.map(k => num(v(k))), even = on.length && qs.every(x => x > 0 && x === qs[0]), am = +(/^#?\s*(\d+)$/.exec(v('a')) || [])[1] || 0, d = readRx(dir);
+  const text = dir.replace(/#\s*\d+/g, ' ').replace(/(?:\bx\s*|\bfor\s+)\d+\s*(?:d(?:ays?)?|w(?:eeks?|ks?)?|mo(?:nths?|s)?)\b/gi, ' ').replace(/\s+/g, ' ').replace(/^[\s·,]+|[\s·,]+$/g, '');
+  let meals = '', qty = 1, days = d.mods.days || 0, freq = '', amt = '', timing = d.mods.timing || (m && m.timing) || '';
+  if (on.length && !even) { freq = on.map((k, j) => v(k) + ' ' + { B: 'breakfast', L: 'lunch', D: 'dinner' }[k]).join(', '); meals = '-'; }
+  else if (even && !(d.bad || d.words.length)) { meals = on.join(''); qty = qs[0]; if (am) days = Math.max(1, Math.round(am / (qty * on.length))); }
+  else if (m && m.meals) { meals = m.meals; qty = m.qty ?? 1; days = m.days || days; }
+  else if (text && (d.bad || d.words.length || d.num.length || !d.mods.meals)) { freq = text; meals = '-'; timing = ''; }
+  else if (d.mods.meals) { meals = d.mods.meals; qty = d.mods.qty ?? 1; const k = dpd(meals); if (am && k && !days) days = Math.max(1, Math.round(am / (qty * k))); }
+  if (!meals || (!days && meals !== '-')) return '';
+  if (meals === '-') { days = days || 1; if (am) amt = '#' + am; }
+  const form = /\d\s*ml\b/i.test(dir) ? 'mL' : (/\b(tab|cap|sachet|nebule|puff)/i.exec(n + ' ' + dir) || ['', 'tab'])[1].toLowerCase(), name = (p.dose ? p.name : p.head).trim().toUpperCase(), c = x => String(x).replace(/[|\n]/g, ' ');
+  return name ? [c(name), c(p.dose || ''), form, c(g || ''), 'Added', qty, meals, days, c(timing), c(freq), amt].join('|') : '';
+}
+let newInList = [], askedNew = [];
+async function learnTyped() {
+  const add = [], T = x => x.charAt(0).toUpperCase() + x.slice(1).toLowerCase(); newInList = askedNew; askedNew = [];
+  st.rows.forEach((r, i) => {
+    const n = (st.v['r' + i + 'n'] || '').trim(), it = r.m && byId[r.m.id]; if (!n || (it && !noDose(it))) return;
+    if (!it) { const x = resolve(n); if (x.e ? !noDose(x.e.it) : x.c && !x.fuzzy) return; }
+    const p = CLIN.medParse(n), own = (p.dose ? p.name : p.head).trim(), g = it ? it.gname : lineParts(i).g || (norm(own).split(/[^a-z]+/).some(w => genericWords().has(w)) || r.gok ? T(own) : '');
+    let l = rowEntry(i, g); if (!l && !it && !resolve(n).e) l = [own.toUpperCase().replace(/[|]/g, ' '), p.dose || '', '', g, 'Added', 1, 'B', 0].join('|');   // name only: the dose is asked, never guessed
+    if (!l || !l.split('|')[0]) return;
+    if (it) { const f = l.split('|'); f[0] = it.gen; f[1] = it.strengths[0].s; f[2] = it.form; l = f.join('|'); }
+    add.push(l); newInList.push((l.split('|')[0] + ' ' + l.split('|')[1]).trim());
+  });
+  if (add.length) await saveSettings({ formAdd: [String(S.settings.formAdd || '').trim(), ...add].filter(Boolean).join('\n') });
+}
+
 /* ================= view ================= */
 function html() {
   const pk = (k, t) => `<label class="pk"><input type="checkbox" data-pk="${k}"> ${t}</label>`;
@@ -743,11 +927,11 @@ function html() {
     <label class="f" style="margin:8px 0 10px"><span class="sr">Medicines, one per line</span><textarea id="pw-meds" rows="4" placeholder="e.g. Amlodipine 10 mg 1 tab OD x 30 days"></textarea></label>
     <div id="pw-medcheck"></div>
     <div class="row"><button class="btn primary" type="button" data-act="pw-fillmeds">Write on the pad ↓</button><button class="btn" type="button" data-act="pw-repeat">Repeat last Rx…</button></div>
-    <p class="sm mut" style="margin:8px 0 0">Strengths are never changed. A frequency or number of days you did not write stays blank.</p></div>
+    <p class="sm mut" style="margin:8px 0 0">The drug name is enough: your saved dose, frequency and amount are filled in. Anything you write takes their place. If there is more than one preparation, you choose. A strength you wrote is never changed.</p></div>
   <section id="pw-rx"><div class="row sp"><h2>Prescription</h2><span class="seg" id="pw-pages"></span></div>
     <div class="card" id="pw-tools">
       <div class="row sp"><b id="pw-linelabel">Line 1</b><button class="btn sm" type="button" data-act="pw-clearrow">Clear line</button></div>
-      <p class="mut sm" id="pw-empty">Tap a numbered line on the pad and type a brand or generic name. Add <b>bid</b>, <b>tid</b>, <b>hs</b> or <b>14d</b> to set frequency and days in one go. Dose and amount are suggestions: check them for this patient.</p>
+      <p class="mut sm" id="pw-empty">Tap a numbered line on the pad and type a brand or generic name. Or dictate it. Your saved dose, frequency and amount fill in when you leave the line. Add <b>bid</b>, <b>tid</b>, <b>hs</b> or <b>14d</b> to change them. Check them for this patient.</p>
       <div id="pw-flag" class="banner warn" hidden></div>
       <div id="pw-tbody" class="grid" hidden>
         <label class="f"><span>Pattern</span><select id="pw-meals">${MEAL_OPTS.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></label>
@@ -762,7 +946,7 @@ function html() {
       ${[['d', 7, '1 wk'], ['d', 14, '2 wks'], ['m', 1, '1 mo'], ['m', 2, '2 mo'], ['m', 3, '3 mo']].map(([u, n, t]) => `<button class="pchip" type="button" data-act="pw-fu" data-u="${u}" data-n="${n}">${t}</button>`).join('')}
       <input type="date" id="pw-fudate" aria-label="Follow-up date"><button class="pchip" type="button" data-act="pw-fu" data-u="x">Clear</button></div>
     <div class="card"><b>Your usual medications</b> <span class="mut sm">tap to add</span><div class="tiles" id="pw-tiles" style="margin-top:8px"></div></div>
-    <div class="card"><b>Type the whole plan</b><p class="mut sm" style="margin:4px 0 8px">One drug per line or separated by commas, e.g. <i>provasc 10 od, itorvaz 40 hs, sucranorm bid 30d</i>. Device dictation works in this box.</p>
+    <div class="card"><b>Type the whole plan</b><p class="mut sm" style="margin:4px 0 8px">One drug per line or separated by commas, e.g. <i>provasc 10 od, itorvaz 40 hs, sucranorm bid 30d</i>. Device dictation works in this box: the drug names alone are enough.</p>
       <textarea id="pw-qf" rows="3" style="width:100%" placeholder="provasc 10 od, itorvaz 40 hs"></textarea><div style="margin-top:8px"><button class="btn sm" type="button" data-act="pw-qf">Fill the lines</button></div></div>
   </section>
   <section id="pw-cert"><h2>Medical Certificate</h2><div class="row" style="margin-bottom:8px"><button class="btn sm" type="button" data-act="pw-today">Today</button><span class="mut sm">Control number is assigned when you Save PDF and is never reused.</span></div><div class="shwrap"><div id="sh-cert"></div></div></section>
@@ -802,7 +986,7 @@ function medScan(enc) {
         else if (LAB.test(x) && !DOSE.test(x)) continue;
         else if (mode === 'home') held.push({ t: x, why: 'home / current medication' });
         else if (mode === 'med') { if (dose || !gap) (x.length > 160 ? held.push({ t: x, why: 'line is too long' }) : meds.push(x)); else held.push({ t: x, why: 'no dose, after a blank line' }); }
-        else if (mode === 'open') { if (dose) meds.push(x); else held.push({ t: x, why: 'no dose written' }); }
+        else if (mode === 'open') { const ps_ = dose ? null : splitPlan(x); if (dose) meds.push(x); else if (ps_.length && ps_.every(y => { const r = resolve(y); return r.e || (r.c && !r.fuzzy); })) meds.push(...ps_); else held.push({ t: x, why: 'no dose written' }); }
         else if (dose) held.push({ t: x, why: 'in Others with no Tx: or Rx: heading' });
         else if (held.length && held[held.length - 1].why.startsWith('in Others') && !gap && x.split(/\s+/).length <= 5) held.push({ t: x, why: 'in Others with no Tx: or Rx: heading' });   // e.g. "TMZ MR" right under "Epibloc 5 mg OD"
       }
@@ -924,7 +1108,8 @@ function remountSheets() {
 Object.assign(ACTIONS, {
   'pw-save': () => savePdf(),
   'pw-page': el => { goPage(+el.dataset.n); st.sel = st.page * NROWS; syncTools(); },
-  'pw-fillmeds': () => { const ls = medLinesNow(); if (!ls.length) { toast('No medicines in the box above.'); return; } const have = new Set(); for (let i = 0; i < TROWS; i++) have.add(norm(st.v['r' + i + 'n'] || '')); const nw = ls.filter(l => !have.has(norm(CLIN.medParse(l).head))); if (!nw.length) { toast('Those medicines are already on the pad.'); return; } fillLines(nw); },
+  'pw-fillmeds': () => { const ls = medLinesNow(); if (!ls.length) { toast('No medicines in the box above.'); return; } const have = new Set(); for (let i = 0; i < TROWS; i++) have.add(norm(st.v['r' + i + 'n'] || '')); st.rows.forEach((r, i) => { if (r.raw && (st.v['r' + i + 'n'] || '').trim()) have.add(r.raw); }); const nw = ls.flatMap(splitPlan).filter(l => !have.has(norm(CLIN.medParse(l).head)) && !have.has(norm(l))); if (!nw.length) { toast('Those medicines are already on the pad.'); return; } fillLines(nw); },
+  'pw-pick': el => pickPrep(+el.dataset.q, el.dataset.k),
   'pw-panel': el => { Object.values(REQID).forEach(id => { if (!el.dataset.k) setCheck(id, false); }); (PANELS[el.dataset.k] || []).forEach(t => setCheck(REQID[t], true)); },
   'pw-repeat': () => {
     const p = S.rec.get(st.pid); if (!p) { toast('Choose the patient first.'); return; }
@@ -981,8 +1166,9 @@ Object.assign(SUBMITS, {
     const o = getForm(f), add = [];
     for (const k in o) { const i = +k.slice(1), g = o[k].trim(), n = st.v['r' + i + 'n'], m = st.rows[i].m, it = m && byId[m.id]; if (!g) { st.rows[i].gok = true; if (it) it.gname = it.gen; continue; }
       if (it) { const s0 = it.strengths.map(s => s.s + (s.meals ? '@' + s.meals : '')).join(';'); add.push([it.gen, s0, it.form, g, it.cls, it.qty ?? '', it.meals, it.days, it.timing, it.freq, it.amt, it.flag].join('|')); it.gname = g; genRow(i); }
-      else { setValue('r' + i + 's', (g + (st.v['r' + i + 's'] ? ' · ' + st.v['r' + i + 's'] : '')).slice(0, 160)); const p = CLIN.medParse(n); add.push([p.name.toUpperCase(), p.dose || '', '', g, 'Added', p.qty ?? 1, p.meals || 'B', p.days ?? 0].join('|')); } }
+      else { setValue('r' + i + 's', (g + (st.v['r' + i + 's'] ? ' · ' + st.v['r' + i + 's'] : '')).slice(0, 160)); add.push(rowEntry(i, g) || [CLIN.medParse(n).name.toUpperCase(), CLIN.medParse(n).dose || '', '', g, 'Added', 1, 'B', 0].join('|')); } }
     if (add.length) await saveSettings({ formAdd: [String(S.settings.formAdd || '').trim(), ...add].filter(Boolean).join('\n') });
+    askedNew = add.map(l => l.split('|').slice(0, 2).join(' ').trim()).filter((x, i) => !st.rows.some(q => q.m && byId[q.m.id] && add[i].startsWith(byId[q.m.id].gen + '|')));
     closeDialog(); savePdf(true);
   },
   async padrep(f) {
@@ -1007,5 +1193,5 @@ Object.assign(SUBMITS, {
   },
 });
 
-window.PADWB = { html, mount, settingsCard, nextControl, formulary, allergyHits, ps, n2, tw, fitZ, wrapTxt, LH, _t: { medScan, allergyHits, parseQuery, search, formulary, nextControl, pageContent, buildPdf, st, LAYOUT, parseDisp, quickFill, fillLine, fillLines, pagesUsed, noGeneric, fillRow, genRow, savePdf, persist } };
+window.PADWB = { joinLists: (older, newer) => !older.trim() ? newer : lastWins(older + '\n' + newer), html, mount, settingsCard, nextControl, formulary, allergyHits, ps, n2, tw, fitZ, wrapTxt, LH, _t: { medScan, allergyHits, parseQuery, search, formulary, nextControl, pageContent, buildPdf, st, LAYOUT, parseDisp, quickFill, resolve, readRx, splitPlan, rxFor, settleLine, learnTyped, fillLines, pagesUsed, noGeneric, fillRow, genRow, savePdf, persist } };
 })();

@@ -5,7 +5,7 @@
      they leave the app, then handed to the OS share sheet (Save to Files -> iCloud Drive) or downloaded.
    - Import merges per record (newest updatedAt wins) or replaces everything. */
 
-const VERSION = '1.4.0', SCHEMA = 2, KDF_ITER = 600000, MAGIC = 'EMRBAK';
+const VERSION = '1.4.2', SCHEMA = 2, KDF_ITER = 600000, MAGIC = 'EMRBAK';
 const TYPES = ['patient', 'encounter', 'preop', 'rx', 'cert', 'appt', 'medlist', 'lab', 'photo', 'req', 'admission', 'round', 'claim'];
 
 /* ---------- helpers ---------- */
@@ -291,7 +291,9 @@ async function applyImport(mode) {
     S.lastBackupAt = payload.exportedAt; await setMeta('lastBackupAt', S.lastBackupAt);
   } else {
     await idb.putMany('records', plan.apply); plan.apply.forEach(r => S.rec.set(r.id, r));
+    const mine = S.settings.formAdd || '', theirs = payload.settings?.formAdd || '', list_ = plan.settings ? PADWB.joinLists(mine, theirs) : PADWB.joinLists(theirs, mine);   // medicines learned on either device are kept
     if (plan.settings) { S.settings = { ...DEFAULT_SETTINGS, ...plan.settings }; await setMeta('settings', S.settings); }
+    if (list_ !== (S.settings.formAdd || '')) await saveSettings({ formAdd: list_ });
   }
   // Adopt the backup's passphrase/salt so every device encrypts with the same passphrase.
   const check = await aesEnc(key, te.encode('ok'));
